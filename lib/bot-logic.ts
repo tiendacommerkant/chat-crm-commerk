@@ -27,7 +27,7 @@ import {
   decodificarPendiente, type Variante,
 } from './variantes';
 import { enviarMensajeWhatsApp } from './whatsapp';
-import { SEDES_FISICAS, PREFIJO_RECOGIDA, MENU_SEDES, sedeDeRegistroPorNumero, esRecogidaEnTienda, nombreSedeDesdeDireccion, encontrarSede, extraerNumeroOpcion } from './sedes';
+import { recogerEnTiendaActivo, PIDE_RECOGER, SEDES_FISICAS, PREFIJO_RECOGIDA, MENU_SEDES, sedeDeRegistroPorNumero, esRecogidaEnTienda, nombreSedeDesdeDireccion, encontrarSede, extraerNumeroOpcion } from './sedes';
 import { matchProductoDistintivo } from './matching';
 import { evaluarCobertura, TIEMPO_ENTREGA } from './cobertura';
 import {
@@ -813,9 +813,10 @@ async function flujoTipoEntrega(e: PasoBot): Promise<BotResponse | null> {
   }
   // Número de opción tolerando puntuación ("1.", "2)") — igual que en sedes
   const numeroEntrega = extraerNumeroOpcion(texto);
+  const soloDomicilio = !recogerEnTiendaActivo();
   // Recoger en tienda (se evalúa primero: "paso por él" es más específico)
   if (numeroEntrega === '2' || /(recoger|recojo|recoge|recogerlo|paso por|pasar por|paso a|retiro|retirar|en tienda|en la tienda|tienda f[ií]sica|f[ií]sica|recogida|voy por)/i.test(textoLower)) {
-    return preguntarSedeRecogida(pendingCart);
+    return soloDomicilio ? avisoSoloDomicilio(context, pendingCart) : preguntarSedeRecogida(pendingCart);
   }
   // "¿Puedo pagar contra entrega?" es una pregunta de pago, no la elección del
   // domicilio (antes "entrega" le mandaba la plantilla de datos). Como con el
@@ -838,6 +839,10 @@ async function flujoTipoEntrega(e: PasoBot): Promise<BotResponse | null> {
     const ajuste = await aplicarAjusteCarrito(r, pendingCart, context);
     if (ajuste) return ajuste;
     if (!r.accion && !r.metadata?.awaiting) {
+      if (soloDomicilio) {
+        const datos = pedirDatosEnvio(context, pendingCart);
+        return { ...datos, texto: `${r.texto}\n\n${datos.texto}` };
+      }
       return {
         texto: `${r.texto}\n\n¿Entonces te lo enviamos a domicilio o lo recoges en tienda?`,
         metadata: { awaiting: 'tipo_entrega', pending_cart: pendingCart },
@@ -845,8 +850,7 @@ async function flujoTipoEntrega(e: PasoBot): Promise<BotResponse | null> {
     }
     return r;
   }
-  return preguntarTipoEntrega(pendingCart);
-  return null;
+  return soloDomicilio ? pedirDatosEnvio(context, pendingCart) : preguntarTipoEntrega(pendingCart);
 }
 
 /**
@@ -860,6 +864,7 @@ async function flujoRecogerSede(e: PasoBot): Promise<BotResponse | null> {
       metadata: { awaiting: '', pending_cart: [] },
     };
   }
+  if (!recogerEnTiendaActivo()) return avisoSoloDomicilio(e.context, pendingCart);
   const sede = encontrarSede(texto, SEDES_FISICAS);
   if (!sede) {
     return preguntarSedeRecogida(pendingCart);
@@ -950,7 +955,9 @@ async function completarDatosEnvio(datosIniciales: DatosEnvio, e: PasoBot): Prom
       texto:
         `😕 Por ahora no hacemos domicilio a *${cobertura.municipio}*.\n\n` +
         `El domicilio llega a: ${zona}.\n\n` +
-        `Puedes escribirme una dirección dentro de esa zona con su barrio, o recoger tu pedido en una de nuestras tiendas — escribe *recoger*. 🏪`,
+        (recogerEnTiendaActivo()
+          ? `Puedes escribirme una dirección dentro de esa zona con su barrio, o recoger tu pedido en una de nuestras tiendas — escribe *recoger*. 🏪`
+          : `Si tienes una dirección dentro de esa zona, escríbemela con su barrio y te lo enviamos gratis. 🛵`),
       metadata: { ...metaDatos, pending_datos_envio: sinDireccion },
     };
   }
@@ -1011,13 +1018,16 @@ async function flujoDatosEnvio(e: PasoBot): Promise<BotResponse | null> {
   if (esCancelacion(textoLower)) {
     return { texto: '✅ Listo, cancelé tu pedido. Cuando quieras seguimos. 😊', metadata: { awaiting: '', pending_cart: [] } };
   }
-  // Fuera de cobertura (o lo prefiere): puede cambiar a recoger en tienda
-  if (/(recoger|recojo|recogerlo|en tienda|en la tienda|paso por|pasar por|voy por|retiro|retirar)/i.test(textoLower)) {
-    return preguntarSedeRecogida(pendingCart);
-  }
-
   const md = ultimoBot?.metadata || {};
   let previos: DatosEnvio = { ...(md.pending_datos_envio || {}) };
+  // Quiere recoger o pagar en tienda. Encendido: cambia a recogida. Apagado
+  // (por ahora todo va a domicilio): se le explica y se le recuerda qué falta,
+  // sin perder los datos que ya dio.
+  if (recogerEnTiendaActivo()) {
+    if (/(recoger|recojo|recogerlo|en tienda|en la tienda|paso por|pasar por|voy por|retiro|retirar)/i.test(textoLower)) return preguntarSedeRecogida(pendingCart);
+  } else if (PIDE_RECOGER.test(textoLower) && !/\d/.test(texto)) {
+    return avisoSoloDomicilio(context, pendingCart, previos);
+  }
   // Chat que quedó en "¿en qué municipio queda?" con el paso anterior
   if (md.pending_direccion_sin_municipio && !previos.direccion) previos.direccion = md.pending_direccion_sin_municipio;
   const pideMunicipio = !!(md.pending_pide_municipio || md.pending_direccion_sin_municipio);
@@ -1948,9 +1958,30 @@ async function excedeLimiteDiario(context: BotContext, cart: CartItem[]): Promis
   return { texto: textoLimite(compradas, enCarrito), metadata: { awaiting: 'carrito', pending_cart: cart } };
 }
 
-/** Empieza el cierre (domicilio o tienda) si el carrito está dentro del límite del día. */
+/**
+ * Empieza el cierre si el carrito está dentro del límite del día. Por ahora
+ * todo va a domicilio: se piden de una los datos del envío. Con la recogida
+ * encendida (lib/sedes.ts) se pregunta primero domicilio o tienda.
+ */
 async function iniciarEntrega(context: BotContext, cart: CartItem[]): Promise<BotResponse> {
-  return (await excedeLimiteDiario(context, cart)) || preguntarTipoEntrega(cart);
+  const limite = await excedeLimiteDiario(context, cart);
+  if (limite) return limite;
+  return recogerEnTiendaActivo() ? preguntarTipoEntrega(cart) : pedirDatosEnvio(context, cart);
+}
+
+/**
+ * El cliente pidió recoger o pagar en tienda y por ahora no se puede: se le
+ * explica con claridad y se sigue con el domicilio, conservando sus datos.
+ */
+function avisoSoloDomicilio(context: BotContext, cart: CartItem[], previos: DatosEnvio = {}): BotResponse {
+  const aviso =
+    `Por ahora los pedidos que hacemos por este chat se entregan *solo a domicilio* 🛵: ${COSTO_ENVIO === 0 ? 'el envío es *gratis*, ' : ''}llega en ${TIEMPO_ENTREGA} y lo pagas en línea de forma segura. No tenemos recogida ni pago en tienda para estos pedidos.`;
+  const yaDio = camposFaltantes(previos).length < CAMPOS_PEDIDOS.length && Object.keys(previos).some((k) => k !== 'telefono' && (previos as any)[k]);
+  if (yaDio) {
+    return { texto: `${aviso}\n\n${textoFaltantes(previos)}`, metadata: { awaiting: 'datos_envio', pending_cart: cart, pending_datos_envio: previos } };
+  }
+  const datos = pedirDatosEnvio(context, cart, previos);
+  return { ...datos, texto: `${aviso}\n\n${datos.texto.replace('📦 ¡Perfecto! Para enviarte', '📦 Para enviarte')}` };
 }
 
 function preguntarTipoEntrega(cart: CartItem[]): BotResponse {

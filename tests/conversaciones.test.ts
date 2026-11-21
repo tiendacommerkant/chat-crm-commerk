@@ -115,22 +115,23 @@ describe('Compra completa a domicilio', () => {
       'quiero comprar carta de oro 750',
       '2',
       'no, eso es todo',
-      'a domicilio',
       DATOS_JULI,
       'si',
     ]);
     expect(respuestas[0].metadata?.awaiting).toBe('cantidad');
     expect(respuestas[1].metadata?.pending_cart?.[0]?.cantidad).toBe(2);
-    // Pide la plantilla del equipo con el tiempo de entrega real
-    expect(respuestas[3].metadata?.awaiting).toBe('datos_envio');
-    expect(respuestas[3].texto).toMatch(/Cédula/);
-    expect(respuestas[3].texto).toMatch(/Factura electrónica/);
-    expect(respuestas[3].texto).toMatch(/3 a 5 días hábiles/);
+    // Todo va a domicilio: al cerrar pide de una la plantilla del equipo, sin
+    // preguntar si recoge en tienda, con el tiempo de entrega real
+    expect(respuestas[2].texto).not.toMatch(/recog/i);
+    expect(respuestas[2].metadata?.awaiting).toBe('datos_envio');
+    expect(respuestas[2].texto).toMatch(/Cédula/);
+    expect(respuestas[2].texto).toMatch(/Factura electrónica/);
+    expect(respuestas[2].texto).toMatch(/3 a 5 días hábiles/);
     // Resumen con los datos para confirmar
-    expect(respuestas[4].metadata?.awaiting).toBe('confirmacion');
-    expect(respuestas[4].texto).toMatch(/Juliana Toro · 🪪 1036654321/);
-    expect(respuestas[4].texto).toMatch(/Calle 10 # 40-20, barrio El Poblado, Medellín/);
-    expect(respuestas[4].texto).toMatch(/Factura electrónica: \*SÍ\*/);
+    expect(respuestas[3].metadata?.awaiting).toBe('confirmacion');
+    expect(respuestas[3].texto).toMatch(/Juliana Toro · 🪪 1036654321/);
+    expect(respuestas[3].texto).toMatch(/Calle 10 # 40-20, barrio El Poblado, Medellín/);
+    expect(respuestas[3].texto).toMatch(/Factura electrónica: \*SÍ\*/);
     expect(ultima.accion).toBe('generar_link_pago');
     const item = ultima.metadata?.pending_cart?.[0];
     expect(item.titulo).toMatch(/carta de oro/i);
@@ -217,13 +218,52 @@ describe('Compra completa a domicilio', () => {
     expect(ultima.texto).not.toMatch(/Cédula/);
   });
 
-  it('recoger en tienda no cobra envío', async () => {
+  it('con la recogida encendida (RECOGER_EN_TIENDA=true), recoger en tienda no cobra envío', async () => {
+    process.env.RECOGER_EN_TIENDA = 'true';
+    try {
+      const carrito = [{ shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 }];
+      const { respuestas } = await conversar(['prefiero recoger', 'tesoro'], {
+        historial: [bot('¿Domicilio o recoger?', { awaiting: 'tipo_entrega', pending_cart: carrito })],
+      });
+      expect(respuestas[1].metadata?.pending_costo_envio).toBe(0);
+      expect(respuestas[1].metadata?.pending_direccion).toMatch(/Recoge en tienda/);
+    } finally {
+      delete process.env.RECOGER_EN_TIENDA;
+    }
+  });
+
+  // Caso de Pedro (21 nov): pidió recoger y pagar en tienda. Por ahora todo va a domicilio.
+  it('si pide recoger en tienda, se le explica que solo hay domicilio y se piden los datos', async () => {
     const carrito = [{ shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 }];
-    const { respuestas } = await conversar(['prefiero recoger', 'tesoro'], {
+    const { ultima } = await conversar(['prefiero recoger'], {
       historial: [bot('¿Domicilio o recoger?', { awaiting: 'tipo_entrega', pending_cart: carrito })],
     });
-    expect(respuestas[1].metadata?.pending_costo_envio).toBe(0);
-    expect(respuestas[1].metadata?.pending_direccion).toMatch(/Recoge en tienda/);
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.texto).toMatch(/solo a domicilio/);
+    expect(ultima.texto).toMatch(/Cédula/);
+    expect(ultima.metadata?.pending_cart).toHaveLength(1);
+  });
+
+  it('"se pagan en la tienda" mientras da los datos: no cambia a recogida y conserva lo que ya dio', async () => {
+    const carrito = [{ shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 }];
+    const { ultima } = await conversar(['Se pagan en la tienda'], {
+      historial: [bot('Para enviarte el pedido…', { awaiting: 'datos_envio', pending_cart: carrito, pending_datos_envio: { nombre: 'Pedro Mesa', telefono: '3001234567' } })],
+    });
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.texto).toMatch(/solo a domicilio/);
+    expect(ultima.texto).toMatch(/me faltan estos datos/);
+    expect(ultima.texto).not.toMatch(/Nombre:/);
+    expect(ultima.metadata?.pending_datos_envio?.nombre).toBe('Pedro Mesa');
+  });
+
+  it('un chat que quedó eligiendo sede para recoger pasa a domicilio', async () => {
+    const carrito = [{ shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 }];
+    const { ultima } = await conversar(['Fabricato'], {
+      historial: [bot('¿En cuál tienda?', { awaiting: 'recoger_sede', pending_cart: carrito })],
+    });
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.metadata?.pending_direccion).toBeUndefined();
+    expect(ultima.texto).toMatch(/solo a domicilio/);
   });
 });
 
@@ -306,7 +346,7 @@ describe('Carrito', () => {
 
   it('"no gracias" cuando pregunta "¿algo más?" cierra el pedido, no lo cancela', async () => {
     const { ultima } = await conversar(['no gracias'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: carritoDos })] });
-    expect(ultima.metadata?.awaiting).toBe('tipo_entrega');
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
     expect(ultima.metadata?.pending_cart).toHaveLength(2);
   });
 
@@ -411,7 +451,7 @@ describe('Estado guardado de la conversación', () => {
     ];
     const estado = { datos: { awaiting: 'carrito', pending_cart: carrito }, updated_at: new Date(Date.now() - 60_000).toISOString() };
     const r = await procesarMensajeBot('no, eso es todo', { ...contexto({ historial }), estado });
-    expect(r.metadata?.awaiting).toBe('tipo_entrega');
+    expect(r.metadata?.awaiting).toBe('datos_envio');
     expect(r.metadata?.pending_cart).toHaveLength(1);
   });
 

@@ -12,6 +12,7 @@ import { registrarUsoClaude } from './costos';
 import { registrarEvento } from './eventos';
 import { textoTemporadaSofi } from './temporada';
 import { TIEMPO_ENTREGA } from './cobertura';
+import { recogerEnTiendaActivo } from './sedes';
 import { primerNombre } from './nombre';
 import { matchProductoDistintivo } from './matching';
 import { asegurarPreguntaCantidad, quitarUltimaPregunta } from './sofi-texto';
@@ -182,8 +183,9 @@ NEGOCIO
 Sedes: CC Tesoro · CC Fabricato · Autopista Sur (Itagüí) · Gran Manzana (Itagüí) · Mall Indiana · Urabá (Apartadó) · Parque Comercial Florida
 Envío: ${COSTO_ENVIO === 0 ? 'GRATIS siempre, sin monto mínimo' : `${formatearPrecioCOP(COSTO_ENVIO)} — GRATIS > ${formatearPrecioCOP(ENVIO_GRATIS_DESDE)}`} | Entrega: ${TIEMPO_ENTREGA} desde la confirmación del pago | Zona: ${COBERTURA.join(', ')}
 Pagos: Tarjeta, PSE, Nequi, Daviplata (Wompi)
-COBERTURA DE DOMICILIO: SOLO los municipios listados en "Zona". Nunca digas "Valle de Aburrá", "toda el área metropolitana" ni menciones otros municipios como cubiertos. Si preguntan por uno que no está en la lista (ej. Itagüí, Rionegro), di que no está en la cobertura estándar de domicilio y ofrece la opción de recoger en tienda. No agregues condiciones de envío que no estén escritas arriba.
-TIEMPO DE ENTREGA: ${TIEMPO_ENTREGA} desde la confirmación del pago, también para pedidos ya pagados o en preparación. NUNCA digas que llega hoy, mañana, al día siguiente o "lo más probable es que mañana lo tengas", aunque el cliente lo pida o insista: con muchos pedidos no se puede cumplir. Si lo necesita con urgencia, ofrécele recogerlo en una de nuestras tiendas. (Los pedidos empresariales tienen su propia condición de envío: ver VENTAS EMPRESARIALES.)
+${recogerEnTiendaActivo() ? '' : `ENTREGA SOLO A DOMICILIO: por ahora TODOS los pedidos de este chat se entregan a domicilio (pago en línea con el link). NO hay recogida en tienda ni pago en tienda para pedidos hechos aquí. NUNCA ofrezcas recoger, NUNCA preguntes en cuál sede lo recoge ni digas que el pedido "queda listo" en una sede. Si el cliente pide recoger o pagar en una tienda, o dice que no le alcanza para el domicilio, acláraselo con amabilidad: recuérdale el costo de envío indicado arriba en "Envío" (si es gratis, dilo) y que su pedido de este chat solo va a domicilio. Las sedes son tiendas para comprar en persona: si pregunta dónde quedan, dale la lista, sin atarlas a este pedido.
+`}COBERTURA DE DOMICILIO: SOLO los municipios listados en "Zona". Nunca digas "Valle de Aburrá", "toda el área metropolitana" ni menciones otros municipios como cubiertos. Si preguntan por uno que no está en la lista (ej. Itagüí, Rionegro), di que no está en la cobertura estándar de domicilio${recogerEnTiendaActivo() ? ' y ofrece la opción de recoger en tienda' : ' y pregunta si tiene otra dirección dentro de la zona'}. No agregues condiciones de envío que no estén escritas arriba.
+TIEMPO DE ENTREGA: ${TIEMPO_ENTREGA} desde la confirmación del pago, también para pedidos ya pagados o en preparación. NUNCA digas que llega hoy, mañana, al día siguiente o "lo más probable es que mañana lo tengas", aunque el cliente lo pida o insista: con muchos pedidos no se puede cumplir. ${recogerEnTiendaActivo() ? 'Si lo necesita con urgencia, ofrécele recogerlo en una de nuestras tiendas.' : 'Si lo necesita con urgencia, dile con honestidad el tiempo real y que, si le sirve más, puede ir a comprar directamente a una de nuestras tiendas.'} (Los pedidos empresariales tienen su propia condición de envío: ver VENTAS EMPRESARIALES.)
 
 ${textoPedidos}
 

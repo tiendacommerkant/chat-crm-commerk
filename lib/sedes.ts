@@ -18,6 +18,16 @@ export const SEDES_FISICAS: Record<string, Sede> = {
   '7': { nombre: 'Parque Comercial Florida', telefono: '573153658482' },
 };
 
+// Recoger en tienda está APAGADO (pedido del 2026-11-21: por ahora todo va a
+// domicilio). Sofi no lo ofrece y, si el cliente lo pide, le explica y sigue
+// con el domicilio. Para volver a encenderlo: variable RECOGER_EN_TIENDA=true.
+export function recogerEnTiendaActivo(): boolean {
+  return process.env.RECOGER_EN_TIENDA === 'true';
+}
+
+/** El cliente habla de recoger o pagar el pedido en una tienda. */
+export const PIDE_RECOGER = /(recoger|recojo|recoge|recogerlo|recogida|paso por|pasar por|paso a|voy por|retiro|retirar|en tienda|en la tienda|en el local|tienda f[ií]sica|punto f[ií]sico)/i;
+
 // Prefijo que marca un pedido para recoger en tienda (se guarda en direccion_envio)
 export const PREFIJO_RECOGIDA = 'Recoge en tienda: ';
 
