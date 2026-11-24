@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: {} }));
 
 const { conPreciosDeMercado, preciosActualizados } = await import('@/lib/precios-mercado');
-const { mapearProductoParaBot } = await import('@/lib/shopify');
+const { mapearProductoParaBot, fraseIncluye } = await import('@/lib/shopify');
 
 const precios = (porProducto: Record<string, Record<string, number>>) =>
   new Map(Object.entries(porProducto).map(([p, vs]) => [p, new Map(Object.entries(vs))]));
@@ -53,5 +53,34 @@ describe('Precio vigente en Colombia (catálogo de Black Friday)', () => {
       { id: '22', titulo: 'Esencial', precio: 190000, inventario: 9 },
     ]);
     expect(preciosActualizados(fila, new Map([['21', 313400], ['22', 235200]]))).toBeNull();
+  });
+});
+
+// Estuche Oscuro (24 nov): el estuche y la botella tenían el mismo nombre base y
+// los primeros 200 caracteres de la descripción iguales; "Incluye vaso gratis"
+// iba al final y Sofi nunca lo veía.
+describe('Lo que trae el producto (estuche vs. botella sola)', () => {
+  const ESTUCHE_HTML = '<p>Ron Viejo de Caldas Oscuro 700 ml</p><p>' + 'Sabor profundo. '.repeat(20) + 'Incluye vaso gratis - Edición especial Ron Viejo de Caldas Oscuro. Una mezcla de tradición.</p>';
+
+  it('toma la frase "Incluye…" aunque esté al final de la descripción', () => {
+    expect(fraseIncluye(ESTUCHE_HTML)).toBe('Incluye vaso gratis - Edición especial Ron Viejo de Caldas Oscuro');
+  });
+
+  it('no toma las secciones "¿Qué incluye el kit?" ni un "incluye" en medio de la frase', () => {
+    expect(fraseIncluye('<h3>¿Qué incluye el Kit Ron Casino?</h3><ul><li>1 botella</li></ul>')).toBeNull();
+    expect(fraseIncluye('<p>Una licorera que incluye cuatro copitas listas.</p>')).toBeNull();
+    expect(fraseIncluye('<p>Incluye el Kit: barril y copas</p>')).toBeNull();
+    expect(fraseIncluye('')).toBeNull();
+    expect(fraseIncluye(null)).toBeNull();
+  });
+
+  it('queda en la caché del bot junto a las variantes', () => {
+    const estuche = { ...producto(5, [[51, 'Default Title', '50700.00']]), body_html: ESTUCHE_HTML };
+    expect(mapearProductoParaBot(estuche).metadata).toEqual({ incluye: 'Incluye vaso gratis - Edición especial Ron Viejo de Caldas Oscuro' });
+    const kit = { ...producto(6, [[61, 'Oscuro', '149700.00'], [62, 'Tradicional', '154600.00']]), body_html: '<p>Incluye 2 vasos tallados.</p>' };
+    const md = mapearProductoParaBot(kit).metadata!;
+    expect(md.incluye).toBe('Incluye 2 vasos tallados');
+    expect(md.variantes).toHaveLength(2);
+    expect(mapearProductoParaBot(producto(7, [[71, 'Default Title', '55600.00']])).metadata).toBeNull();
   });
 });

@@ -159,6 +159,20 @@ function inventarioVariante(variant: ShopifyProduct['variants'][number]): number
   return Math.max(0, variant.inventory_quantity || 0);
 }
 
+/**
+ * Frase de la descripción que dice qué trae el producto además de la botella
+ * ("Incluye vaso gratis - Edición especial…"). La caché guarda solo los
+ * primeros 200 caracteres de la descripción y esa frase suele ir al final: sin
+ * ella Sofi no distingue el estuche de la botella sola (caso estuche Oscuro,
+ * 24 nov). Solo frases que empiezan con "Incluye"; las secciones "¿Qué incluye
+ * el kit?" no cuentan (el nombre del kit ya dice qué es).
+ */
+export function fraseIncluye(html?: string | null): string | null {
+  const texto = (html || '').replace(/<[^>]*>/g, '\n').replace(/&nbsp;/g, ' ').replace(/[ \t]+/g, ' ');
+  const m = texto.match(/(?:^|[.!?\n]\s*)(Incluye\s+(?!el\b|la\b|los\b|las\b|este\b|esta\b|tu\b)[^.!?¿\n]{3,90})/);
+  return m ? m[1].trim().replace(/[\s\-–:,]+$/, '') : null;
+}
+
 export function mapearProductoParaBot(producto: ShopifyProduct) {
   const variant = producto.variants?.[0];
 
@@ -174,6 +188,8 @@ export function mapearProductoParaBot(producto: ShopifyProduct) {
         inventario: inventarioVariante(v),
       }))
     : [];
+  const incluye = fraseIncluye(producto.body_html);
+  const metadata: Record<string, any> = { ...(variantes.length ? { variantes } : {}), ...(incluye ? { incluye } : {}) };
 
   return {
     shopify_id: producto.id.toString(),
@@ -189,7 +205,7 @@ export function mapearProductoParaBot(producto: ShopifyProduct) {
     categoria: producto.product_type || 'General',
     tags: producto.tags ? producto.tags.split(', ') : [],
     activo: producto.status === 'active',
-    metadata: variantes.length ? { variantes } : null,
+    metadata: Object.keys(metadata).length ? metadata : null,
   };
 }
 

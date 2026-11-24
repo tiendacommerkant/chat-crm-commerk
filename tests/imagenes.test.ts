@@ -124,3 +124,35 @@ describe('Sofi recibe la foto en el mensaje del cliente', () => {
     expect(sim.crear.mock.calls[0][1]).toBeUndefined();
   });
 });
+
+// Estuche Oscuro (24 nov): con la foto del estuche (botella + vaso) Sofi ofrecía
+// la botella sola y bodega despachaba botella. El catálogo ahora muestra lo que
+// trae cada producto y Sofi tiene la regla de no cambiar una presentación por otra.
+describe('Estuche Oscuro (24 nov)', () => {
+  beforeEach(() => {
+    sim.crear.mockReset();
+    sim.crear.mockResolvedValue({ content: [{ type: 'text', text: '{"texto":"¿Es el estuche con vaso?","accion":"continuar"}' }], usage: {} });
+  });
+
+  it('el catálogo de Sofi muestra lo que trae el producto junto a su nombre', async () => {
+    const { productos } = await import('./apoyo/simulador');
+    const simple = productos.find((p: any) => !p.metadata?.variantes?.length && p.precio > 0 && p.inventario > 0)!;
+    const original = simple.metadata;
+    simple.metadata = { ...(simple.metadata || {}), incluye: 'Incluye vaso gratis - Edición especial' };
+    try {
+      await procesarMensajeSofi('📷 Imagen', { ...contexto(), imagenes: [FOTO] });
+      const sistema: string = sim.crear.mock.calls[0][0].system[0].text;
+      expect(sistema).toContain(`${simple.titulo} (Incluye vaso gratis - Edición especial) | `);
+    } finally {
+      simple.metadata = original;
+    }
+  });
+
+  it('Sofi tiene la regla: estuche, kit y botella sola son productos distintos', async () => {
+    await procesarMensajeSofi('quiero el de la publicación con el vaso', contexto());
+    const sistema: string = sim.crear.mock.calls[0][0].system[0].text;
+    expect(sistema).toMatch(/ESTUCHE, KIT O BOTELLA SOLA/);
+    expect(sistema).toMatch(/NUNCA le digas que la botella sola "es" el de la foto/);
+    expect(sistema).toMatch(/va SOLA, sin estuche ni vaso/);
+  });
+});
