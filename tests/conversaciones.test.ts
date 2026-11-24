@@ -283,10 +283,18 @@ describe('Cantidades', () => {
     expect(ultima.metadata?.pending_cart ?? []).toHaveLength(0);
   });
 
+  // Fecha fija fuera de Black Week: del 23 al 30 de noviembre el tope diario
+  // de 6 unidades recorta el carrito (eso se prueba en black-week.test.ts).
   it('11 unidades siguen siendo una compra normal', async () => {
-    const { ultima } = await conversar(['11'], { historial: esperandoCantidad() });
-    expect(ultima.accion).not.toBe('transferir_a_asesor');
-    expect(ultima.metadata?.pending_cart?.[0]?.cantidad).toBe(11);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T15:00:00Z'));
+    try {
+      const { ultima } = await conversar(['11'], { historial: esperandoCantidad() });
+      expect(ultima.accion).not.toBe('transferir_a_asesor');
+      expect(ultima.metadata?.pending_cart?.[0]?.cantidad).toBe(11);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('un mayorista se atiende por esta misma línea: no se le pide sede ni se le manda a otra tienda', async () => {

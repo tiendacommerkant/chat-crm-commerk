@@ -56,5 +56,5 @@ export function textoTemporadaSofi(fecha = new Date()): string {
     : `Todavía no empieza: si preguntan, di que viene del 23 al 30 de noviembre con precios rojos en Ron Viejo de Caldas y Aguardiente Amarillo, que los precios de oferta se verán esos días en la tienda y en este chat, y que durante Black Week habrá un ${limite}. No prometas porcentajes ni productos concretos.`;
   return `TEMPORADA (lo que anuncia la tienda; no inventes más):
 - Black Week: del 23 al 30 de noviembre de 2026 hay precios de oferta ("precios rojos") en Ron Viejo de Caldas y Aguardiente Amarillo en tiendacommerkant.com.co. ${bw}
-- Gorra de regalo: por compras desde $199.000 (sin contar el envío), del 1 de noviembre al 31 de diciembre de 2026, va de regalo una gorra Ron Viejo de Caldas (azul, beige o negra según disponibilidad), una por pedido y hasta agotar existencias. Aplica en la tienda online y en las compras por este chat; se agrega sola al pedido. No se vende por separado.`;
+- Gorra de regalo: por compras desde $199.000 (sin contar el envío), del 1 de noviembre al 31 de diciembre de 2026, va de regalo una gorra Ron Viejo de Caldas (beige o negra según disponibilidad; la azul ya se agotó), una por pedido y hasta agotar existencias. Aplica en la tienda online y en las compras por este chat; se agrega sola al pedido. No se vende por separado.`;
 }
