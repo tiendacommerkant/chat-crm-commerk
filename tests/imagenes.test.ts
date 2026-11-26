@@ -148,6 +148,26 @@ describe('Estuche Oscuro (24 nov)', () => {
     }
   });
 
+  it('caché (26 nov): la parte fija es idéntica entre clientes y los datos del cliente van aparte', async () => {
+    const carrito: any[] = [{ producto_id: '1', titulo: 'Ron de prueba', cantidad: 2, precio: 50000 }];
+    await procesarMensajeSofi('hola', contexto({ nombre: 'Laura Gómez', sede: 'CC Tesoro' }), carrito);
+    await procesarMensajeSofi('buenas', contexto({ nombre: 'Pedro Pérez', sede: null }));
+    const [a, b] = sim.crear.mock.calls.map((c: any[]) => c[0].system);
+    // La parte fija (con caché de 1 h) no cambia de un cliente a otro
+    expect(a[0].text).toBe(b[0].text);
+    expect(a[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(a[0].text).not.toMatch(/Laura|Pedro|Ron de prueba/);
+    expect(a[0].text).toMatch(/CATÁLOGO/);
+    // Los datos del cliente van en la segunda parte, sin caché
+    expect(a[1].cache_control).toBeUndefined();
+    expect(a[1].text).toMatch(/Cliente: Laura\./);
+    expect(a[1].text).toMatch(/Sede: CC Tesoro\./);
+    expect(a[1].text).toMatch(/CARRITO ACTUAL: Ron de prueba ×2/);
+    expect(b[1].text).toMatch(/Cliente: Pedro\./);
+    expect(b[1].text).toMatch(/CARRITO ACTUAL: vacío/);
+    expect(b[1].text).not.toMatch(/Sede:/);
+  });
+
   it('Sofi tiene la regla: estuche, kit y botella sola son productos distintos', async () => {
     await procesarMensajeSofi('quiero el de la publicación con el vaso', contexto());
     const sistema: string = sim.crear.mock.calls[0][0].system[0].text;

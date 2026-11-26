@@ -177,7 +177,21 @@ export async function procesarMensajeSofi(
       ).join(' | ')}. Si pregunta por su pedido, responde con estos datos (sin inventar guías ni fechas); para el detalle en vivo dile que escriba "mi pedido".`
     : 'PEDIDOS DEL CLIENTE: no tenemos pedidos registrados con su número. Si pregunta por "su pedido", pídele el número de pedido (#) del correo de confirmación; no inventes estados.';
 
-  const system = `Eres Sofi, asesora de ventas de ${BUSINESS_NAME}. Español colombiano natural, cálida y directa. Máximo 3 líneas por respuesta.${nombre ? ` Cliente: ${nombre}.` : ''}${sede ? ` Sede: ${sede}.` : ''}
+  // El mensaje de sistema va en dos partes (26 nov, costo): la FIJA (reglas,
+  // catálogo, temporada) es idéntica para todos los clientes y queda en caché 1 h
+  // compartida por todas las conversaciones; la del CLIENTE (nombre, sede,
+  // pedidos, carrito) va después, sin caché. Antes iba todo junto y casi cada
+  // respuesta volvía a escribir ~14 mil tokens de caché (~80 % del costo).
+  // Nada que cambie por cliente o por mensaje puede ir en `system`.
+  const datosCliente = `DATOS DE ESTE CLIENTE${nombre ? `\nCliente: ${nombre}.` : ''}${sede ? `\nSede: ${sede}.` : ''}
+
+${textoPedidos}
+
+CARRITO ACTUAL: ${carritoResumen}
+
+Responde SOLO el JSON indicado arriba.`;
+
+  const system = `Eres Sofi, asesora de ventas de ${BUSINESS_NAME}. Español colombiano natural, cálida y directa. Máximo 3 líneas por respuesta. Los datos del cliente con el que hablas (nombre, sede, pedidos y CARRITO ACTUAL) están al final, en DATOS DE ESTE CLIENTE.
 
 NEGOCIO
 Sedes: CC Tesoro · CC Fabricato · Autopista Sur (Itagüí) · Gran Manzana (Itagüí) · Mall Indiana · Urabá (Apartadó) · Parque Comercial Florida
@@ -186,8 +200,6 @@ Pagos: Tarjeta, PSE, Nequi, Daviplata (Wompi)
 ${recogerEnTiendaActivo() ? '' : `ENTREGA SOLO A DOMICILIO: por ahora TODOS los pedidos de este chat se entregan a domicilio (pago en línea con el link). NO hay recogida en tienda ni pago en tienda para pedidos hechos aquí. NUNCA ofrezcas recoger, NUNCA preguntes en cuál sede lo recoge ni digas que el pedido "queda listo" en una sede. Si el cliente pide recoger o pagar en una tienda, o dice que no le alcanza para el domicilio, acláraselo con amabilidad: recuérdale el costo de envío indicado arriba en "Envío" (si es gratis, dilo) y que su pedido de este chat solo va a domicilio. Las sedes son tiendas para comprar en persona: si pregunta dónde quedan, dale la lista, sin atarlas a este pedido.
 `}COBERTURA DE DOMICILIO: SOLO los municipios listados en "Zona". Nunca digas "Valle de Aburrá", "toda el área metropolitana" ni menciones otros municipios como cubiertos. Si preguntan por uno que no está en la lista (ej. Itagüí, Rionegro), di que no está en la cobertura estándar de domicilio${recogerEnTiendaActivo() ? ' y ofrece la opción de recoger en tienda' : ' y pregunta si tiene otra dirección dentro de la zona'}. No agregues condiciones de envío que no estén escritas arriba.
 TIEMPO DE ENTREGA: ${TIEMPO_ENTREGA} desde la confirmación del pago, también para pedidos ya pagados o en preparación. NUNCA digas que llega hoy, mañana, al día siguiente o "lo más probable es que mañana lo tengas", aunque el cliente lo pida o insista: con muchos pedidos no se puede cumplir. ${recogerEnTiendaActivo() ? 'Si lo necesita con urgencia, ofrécele recogerlo en una de nuestras tiendas.' : 'Si lo necesita con urgencia, dile con honestidad el tiempo real y que, si le sirve más, puede ir a comprar directamente a una de nuestras tiendas.'} (Los pedidos empresariales tienen su propia condición de envío: ver VENTAS EMPRESARIALES.)
-
-${textoPedidos}
 
 ${textoTemporadaSofi()}
 
@@ -203,8 +215,6 @@ Las ventas empresariales las atiende una persona: apenas notes que es empresaria
 
 CATÁLOGO
 ${catalogoTexto}
-
-CARRITO ACTUAL: ${carritoResumen}
 
 TÉRMINOS COMUNES
 carta de oro/8 años → RON VIEJO DE CALDAS CARTA DE ORO
@@ -326,8 +336,11 @@ RESPONDE SOLO JSON:
           {
             type: 'text' as const,
             text: system,
-            cache_control: { type: 'ephemeral' as const },
+            // 1 h: los mensajes llegan espaciados; con 5 min el caché se vencía
+            // entre uno y otro y se volvía a escribir casi siempre
+            cache_control: { type: 'ephemeral' as const, ttl: '1h' as const },
           },
+          { type: 'text' as const, text: datosCliente },
         ],
         messages: [
           ...historial,

@@ -8,12 +8,13 @@ import { supabaseAdmin } from './supabase';
 
 // ── Tarifas Claude (USD por millón de tokens) ─────────────────────
 // Fuente: platform.claude.com/docs/en/about-claude/pricing
-export const TARIFAS_CLAUDE: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
-  'claude-opus-5':   { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-  'claude-opus-4-7': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-  'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-  'claude-haiku-4-5':{ input: 1, output: 5,  cacheRead: 0.1, cacheWrite: 1.25 },
+// cacheWrite = caché de 5 min (1,25× la entrada); cacheWrite1h = caché de 1 h (2×)
+export const TARIFAS_CLAUDE: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number }> = {
+  'claude-opus-5':   { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10 },
+  'claude-opus-4-7': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10 },
+  'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5,  cacheWrite1h: 4 },
+  'claude-haiku-4-5':{ input: 1, output: 5,  cacheRead: 0.1, cacheWrite: 1.25, cacheWrite1h: 2 },
 };
 
 // ── Tarifas WhatsApp Colombia (USD por mensaje entregado) ─────────
@@ -45,16 +46,21 @@ export interface UsoClaude {
   output_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
+  // Desglose por duración del caché (lo trae la API cuando hay escritura)
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number } | null;
 }
 
 export function calcularCostoClaude(modelo: string, uso: UsoClaude): number {
   const t = TARIFAS_CLAUDE[modelo] || TARIFAS_CLAUDE['claude-opus-5'];
   const M = 1_000_000;
+  const escrito = uso.cache_creation_input_tokens || 0;
+  const unaHora = Math.min(uso.cache_creation?.ephemeral_1h_input_tokens || 0, escrito);
   return (
     ((uso.input_tokens || 0) * t.input +
       (uso.output_tokens || 0) * t.output +
       (uso.cache_read_input_tokens || 0) * t.cacheRead +
-      (uso.cache_creation_input_tokens || 0) * t.cacheWrite) / M
+      (escrito - unaHora) * t.cacheWrite +
+      unaHora * t.cacheWrite1h) / M
   );
 }
 
