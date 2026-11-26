@@ -542,6 +542,9 @@ export async function crearPedidoShopifyMultiItem(params: {
         shipping_address: {
           first_name: firstName,
           last_name: lastName,
+          // El checkout web pide la cédula en este campo ("NIT o cédula"): así
+          // queda en el mismo lugar del pedido venga de la página o de WhatsApp
+          ...(d?.cedula ? { company: d.cedula } : {}),
           address1: d?.direccion || params.direccionEnvio,
           ...(d?.barrio ? { address2: `Barrio ${d.barrio}` } : {}),
           ...(d?.municipio ? { city: d.municipio, province: 'Antioquia' } : {}),
