@@ -12,6 +12,7 @@ import { actualizarPreciosMercado } from '@/lib/precios-mercado';
 import { registrarEvento } from '@/lib/eventos';
 import { vigilarPagosTienda, sincronizarEstadosPedidos, marcarCarritosComprados } from '@/lib/vigilancia-tienda';
 import { enviarDifusionesProgramadas } from '@/lib/difusiones';
+import { revisarPedidosRepartidos } from '@/lib/pedidos-repartidos';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -31,11 +32,13 @@ async function vigilarTienda() {
   };
   // Primero los estados de pedidos: los carritos se cruzan con ellos
   const pedidos = await parte('los estados de los pedidos', () => sincronizarEstadosPedidos());
-  const [pagos, carritos] = await Promise.all([
+  const [pagos, carritos, repartidos] = await Promise.all([
     parte('los pagos de la tienda en Wompi', () => vigilarPagosTienda()),
     parte('los carritos comprados', () => marcarCarritosComprados()),
+    // Gorra repetida y límite de Black Week en los pedidos recién llegados
+    parte('la gorra repetida y el límite del día', () => revisarPedidosRepartidos()),
   ]);
-  return { pagos, pedidos, carritos };
+  return { pagos, pedidos, carritos, repartidos };
 }
 
 /** Difusiones programadas cuya hora llegó (ej. Black Week, 23 nov 8:00 a. m.). */

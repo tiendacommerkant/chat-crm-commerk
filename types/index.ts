@@ -280,6 +280,9 @@ export interface BotContext {
   // Fotos que el cliente acaba de mandar (pantallazo de una publicación, foto
   // de un producto): Sofi las ve. Ver lib/imagenes-whatsapp.ts
   imagenes?: Array<{ media_type: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'; data: string }>;
+  // Pedido en el que el cliente ya recibió la gorra de regalo (es una por
+  // cliente): el bot no se la vuelve a ofrecer. Lo llena procesarMensajeBot.
+  gorra_recibida_en?: string | null;
 }
 
 export interface BotResponse {

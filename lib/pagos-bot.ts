@@ -19,6 +19,7 @@ import { SEPARADOR_VARIANTE } from './variantes';
 import { primerNombre } from './nombre';
 import { TIEMPO_ENTREGA } from './cobertura';
 import { revisarLimiteDespuesDePago } from './limite-diario';
+import { gorraYaEntregada } from './pedidos-repartidos';
 import { CORREO_VALIDO, type DatosEnvio } from './bot/datos-envio';
 import type { WompiWebhookEvent } from '@/types';
 
@@ -132,8 +133,20 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
 
     // 2. Crear UN solo pedido Shopify con todos los productos + notificar WhatsApp
     // Gorra de regalo por compras desde $199.000, igual que en la tienda online
-    // (va a $0 con el primer color que tenga unidades)
-    const regalo = regaloAplica(subtotalPedido) ? await varianteRegaloDisponible().catch(() => null) : null;
+    // (va a $0 con el primer color que tenga unidades). Es UNA POR CLIENTE: si ya
+    // la recibió en otro pedido (mismo celular, correo, cédula o dirección), no va.
+    const aplicaRegalo = regaloAplica(subtotalPedido);
+    const gorraYaEn = aplicaRegalo
+      ? await gorraYaEntregada({
+          telefono: esIdUsuarioWhatsApp(telefono) ? null : telefono,
+          email: correoCliente,
+          cedula: datosEnvio?.cedula || null,
+          direccion: datosEnvio?.direccion && !recogida
+            ? { address1: datosEnvio.direccion, address2: datosEnvio.barrio ? `Barrio ${datosEnvio.barrio}` : null, city: datosEnvio.municipio || null }
+            : null,
+        }).catch(() => null)
+      : null;
+    const regalo = aplicaRegalo && !gorraYaEn ? await varianteRegaloDisponible().catch(() => null) : null;
     const itemsPedido = ventas.map((v) => ({
       productoShopifyId: v.producto_shopify_id, cantidad: v.cantidad, productoNombre: v.producto_nombre,
       precioUnitario: Number(v.producto_precio) || (v.cantidad ? Number(v.total) / v.cantidad : null),
@@ -219,7 +232,9 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
     if (telefono && conversacionId) {
       const lineasProductos = ventas
         .map((v) => `📦 *${v.producto_nombre}* × ${v.cantidad}`)
-        .join('\n') + (regalo ? `\n🎁 *${REGALO.nombreCorto}* × 1 (regalo)` : '');
+        .join('\n') + (regalo ? `\n🎁 *${REGALO.nombreCorto}* × 1 (regalo)` : '') +
+        // Sin número de pedido: la coincidencia puede ser solo la dirección
+        (gorraYaEn ? `\n🎁 La gorra de regalo es una por cliente y ya va en una compra anterior.` : '');
       const cierre = recogida
         ? `\n🏪 Tu pedido quedará *listo para recoger en ${nombreSede}*. Te avisamos apenas puedas pasar. ¡Gracias! 🎉`
         : `\n🚚 Tu pedido llega en ${TIEMPO_ENTREGA}. Te avisamos por aquí cuando salga. ¡Gracias! 🎉`;

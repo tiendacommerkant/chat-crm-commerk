@@ -25,7 +25,6 @@ import {
 import type { ShopifyOrder, ShopifyCheckout } from '@/types';
 import { guardarCheckout } from '@/lib/carritos';
 import { registrarEvento } from '@/lib/eventos';
-import { revisarLimiteDespuesDePago } from '@/lib/limite-diario';
 
 // Hora del último aviso recibido por tema: los checkouts registrados en
 // Shopify no dejaban filas y no había forma de saber si llegaban.
@@ -123,16 +122,10 @@ async function handleOrderPaid(order: ShopifyOrder) {
       .in('estado', ['en_progreso', 'abandonado', 'notificado']);
   }
 
-  // Black Week: si con este pedido de la tienda el cliente pasó el límite de
-  // unidades del día (sumando el chat), aviso al equipo y etiqueta en Shopify.
-  // Los del bot ya se revisan al pagar (lib/pagos-bot.ts).
-  if (!esPedidoBot) {
-    await revisarLimiteDespuesDePago(
-      { id: clienteId, telefono: telefonoFormateado, email: order.email || null, nombre: nombreCliente },
-      `#${order.order_number}`,
-      (order as any).admin_graphql_api_id || `gid://shopify/Order/${order.id}`
-    ).catch((e) => console.error('[Shopify] No se pudo revisar el límite diario:', e?.message));
-  }
+  // El límite de Black Week y la gorra repetida de los pedidos de la tienda los
+  // revisa la tarea de cada 10 minutos (lib/pedidos-repartidos.ts): reconoce al
+  // cliente también por cédula y dirección, y aquí Shopify manda este aviso dos
+  // veces casi al mismo tiempo (salían dos alertas por pedido).
 
   // 4. Notificar por WhatsApp SOLO para pedidos del sitio web
   // Los pedidos del bot (tag "bot") ya recibieron notificación en el webhook de Wompi

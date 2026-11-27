@@ -38,7 +38,7 @@ import { parsearCalificacion } from './encuesta';
 import { asegurarOportunidad } from './oportunidades';
 import { esPedidoDeBaja } from './difusiones';
 import { avisoFueraDeHorario, obtenerHorario } from './horario';
-import { REGALO, regaloAplica } from './temporada';
+import { lineaRegalo, pedidoConGorraRegistrado } from './temporada';
 import { limiteActivo, unidadesCompradasHoy, unidadesCarrito, textoLimite, LIMITE_UNIDADES } from './limite-diario';
 import { primerNombre } from './nombre';
 import { recordatorioPendiente, respuestaRecordatorioCarrito } from './bot/carrito-tienda';
@@ -123,7 +123,8 @@ const esRechazoPoliticas = (t: string) => /\bno (acepto|autorizo|quiero (aceptar
  * Ahora se responde desde el primer mensaje con el aviso al final; si el cliente
  * sigue escribiendo, queda aceptada. Decir que no acepta sí frena la atención.
  */
-export async function procesarMensajeBot(mensaje: string, context: BotContext): Promise<BotResponse> {
+export async function procesarMensajeBot(mensaje: string, contexto: BotContext): Promise<BotResponse> {
+  const context = await conGorraRecibida(contexto);
   if (context.cliente.politicas_aceptadas) return procesarMensajeBotInterno(mensaje, context);
 
   const texto = mensaje.trim();
@@ -159,6 +160,21 @@ export async function procesarMensajeBot(mensaje: string, context: BotContext): 
   // Primer mensaje: se responde normal y al final va el aviso
   const r = await procesarMensajeBotInterno(mensaje, context);
   return { ...r, texto: `${r.texto}\n\n${AVISO_POLITICAS}`, metadata: { ...(r.metadata || {}), aviso_politicas: true } };
+}
+
+/**
+ * La gorra de regalo es una por cliente (27 nov): si ya la recibió en un pedido
+ * (tienda o chat), el bot no se la vuelve a prometer en los resúmenes. El
+ * pedido del bot lo revisa de nuevo con Shopify al crearse (lib/pagos-bot.ts).
+ */
+async function conGorraRecibida(context: BotContext): Promise<BotContext> {
+  if (context.gorra_recibida_en !== undefined) return context;
+  try {
+    const pedidos = await obtenerPedidosClienteShopify(context.cliente.telefono, context.cliente.id);
+    return { ...context, gorra_recibida_en: pedidoConGorraRegistrado(pedidos || []) };
+  } catch {
+    return { ...context, gorra_recibida_en: null };
+  }
 }
 
 async function procesarMensajeBotInterno(
@@ -342,7 +358,7 @@ async function procesarMensajeBotInterno(
         metadata: { awaiting: '' },
       };
     }
-    return respuestaCarrito(pendingCart);
+    return respuestaCarrito(pendingCart, context);
   }
 
   // ── ESTADO DE PEDIDO: consulta Shopify en tiempo real ─────────────
@@ -542,7 +558,7 @@ async function flujoCompra(e: PasoBot): Promise<BotResponse | null> {
   if (esNegacion(textoLower)) {
     return {
       texto: pendingCart.length > 0
-        ? `¡Sin problema! 😊\n\n${textoCarritoResumen(pendingCart)}\n\nEscribe *pagar* para finalizar o cuéntame qué más necesitas.`
+        ? `¡Sin problema! 😊\n\n${textoCarritoResumen(pendingCart, e.context)}\n\nEscribe *pagar* para finalizar o cuéntame qué más necesitas.`
         : '¡Sin problema! 😊 Cuéntame qué más necesitas o pregúntame por otro producto.',
       metadata: { awaiting: pendingCart.length > 0 ? 'carrito' : '', pending_cart: pendingCart },
     };
@@ -653,7 +669,7 @@ async function flujoCantidad(e: PasoBot): Promise<BotResponse | null> {
           updatedCart = ponerEnCarrito(updatedCart, siguiente, cantSiguiente, varSiguiente);
           // Continuar con el resto de la cola, si queda
           const resto = pedirSiguienteDeCola(productos, restoCola, updatedCart, '¡Listo!');
-          return conAviso(resto || respuestaCarrito(updatedCart));
+          return conAviso(resto || respuestaCarrito(updatedCart, context));
         }
 
         const intro = `¡Listo! Agregué *${tituloConVariante(producto.titulo, variante)}* ×${cantidadFinal}.`;
@@ -662,7 +678,7 @@ async function flujoCantidad(e: PasoBot): Promise<BotResponse | null> {
       }
     }
 
-    return conAviso(respuestaCarrito(updatedCart));
+    return conAviso(respuestaCarrito(updatedCart, context));
   }
 
   // No es un número — si quiere cancelar o cambiar, resetear
@@ -760,7 +776,7 @@ async function flujoCarrito(e: PasoBot): Promise<BotResponse | null> {
           metadata: { awaiting: '', pending_cart: [] },
         };
       }
-      const r = respuestaCarrito(nuevoCart);
+      const r = respuestaCarrito(nuevoCart, context);
       return { ...r, texto: `Listo, quité *${prodMencionado.titulo}* 👌\n\n${r.texto}` };
     }
 
@@ -796,7 +812,7 @@ async function flujoCarrito(e: PasoBot): Promise<BotResponse | null> {
     if (volumen) return volumen;
     return r;
   }
-  return respuestaCarrito(pendingCart);
+  return respuestaCarrito(pendingCart, context);
   return null;
 }
 
@@ -886,7 +902,8 @@ async function flujoRecogerSede(e: PasoBot): Promise<BotResponse | null> {
   });
   resumen += `─────────────────────\n`;
   resumen += `Subtotal: ${formatearPrecioCOP(subtotal)}\n`;
-  if (regaloAplica(subtotal)) resumen += `🎁 Incluye *${REGALO.nombreCorto}* de regalo\n`;
+  const regalo = lineaRegalo(subtotal, e.context.gorra_recibida_en);
+  if (regalo) resumen += `${regalo}\n`;
   resumen += `Entrega: 🏪 *Recoges en ${sede.nombre}*\n`;
   resumen += `*TOTAL: ${formatearPrecioCOP(total)}*\n\n`;
   resumen += `¿Confirmamos el pedido?\n*SI* para pagar | *NO* para cancelar`;
@@ -985,7 +1002,8 @@ async function completarDatosEnvio(datosIniciales: DatosEnvio, e: PasoBot): Prom
   });
   resumen += `─────────────────────\n`;
   resumen += `Subtotal: ${formatearPrecioCOP(subtotal)}\n`;
-  if (regaloAplica(subtotal)) resumen += `🎁 Incluye *${REGALO.nombreCorto}* de regalo\n`;
+  const regalo = lineaRegalo(subtotal, e.context.gorra_recibida_en);
+  if (regalo) resumen += `${regalo}\n`;
   resumen += costoEnvio === 0
     ? `Envío: 🎁 *GRATIS*\n`
     : `Envío: ${formatearPrecioCOP(costoEnvio)} _(gratis desde ${formatearPrecioCOP(ENVIO_GRATIS_DESDE)})_\n`;
@@ -1798,14 +1816,15 @@ function calcularTotalesCarrito(cart: CartItem[]) {
   return { subtotal, costoEnvio, total };
 }
 
-function textoCarritoResumen(cart: CartItem[]): string {
+function textoCarritoResumen(cart: CartItem[], context?: BotContext): string {
   const { subtotal, costoEnvio, total } = calcularTotalesCarrito(cart);
   let msg = `🛒 *Tu carrito (${cart.length} producto${cart.length !== 1 ? 's' : ''}):*\n`;
   cart.forEach((item, i) => {
     msg += `${i + 1}. ${asignarEmojiProducto(item.titulo)} ${item.titulo} × ${item.cantidad} = ${formatearPrecioCOP(item.precio * item.cantidad)}\n`;
   });
   msg += `\nSubtotal: ${formatearPrecioCOP(subtotal)}`;
-  if (regaloAplica(subtotal)) msg += `\n🎁 Incluye *${REGALO.nombreCorto}* de regalo`;
+  const regalo = lineaRegalo(subtotal, context?.gorra_recibida_en);
+  if (regalo) msg += `\n${regalo}`;
   // Cuando se cobra envío, se explica el porqué ahí mismo — sin esto algunos
   // clientes se sorprendían con el cargo pensando que el envío siempre es gratis.
   msg += costoEnvio === 0
@@ -1815,9 +1834,9 @@ function textoCarritoResumen(cart: CartItem[]): string {
   return msg;
 }
 
-function respuestaCarrito(cart: CartItem[]): BotResponse {
+function respuestaCarrito(cart: CartItem[], context?: BotContext): BotResponse {
   // Atención humana: preguntamos con naturalidad, sin menú de opciones.
-  const msg = textoCarritoResumen(cart) + `\n\n¿Finalizamos tu pedido o quieres añadir algo más? 😊`;
+  const msg = textoCarritoResumen(cart, context) +`\n\n¿Finalizamos tu pedido o quieres añadir algo más? 😊`;
 
   return {
     texto: msg,
@@ -1940,7 +1959,7 @@ async function aplicarAjusteCarrito(
     };
   }
 
-  const resumen = respuestaCarrito(nuevoCart);
+  const resumen = respuestaCarrito(nuevoCart, context);
   const intro = r.texto?.trim();
   return { ...resumen, texto: intro ? `${intro}\n\n${resumen.texto}` : resumen.texto };
 }
