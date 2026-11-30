@@ -141,24 +141,41 @@ async function transaccionesWompi(desde: Date, hasta: Date): Promise<Transaccion
   return todas;
 }
 
-/** Referencias de Wompi (payment_id) de los pedidos de Shopify creados desde `desde`. */
+/**
+ * Referencias de Wompi (payment_id) de los pedidos de Shopify creados desde `desde`.
+ * Una consulta GraphQL por página de 100 pedidos: antes era una llamada REST por
+ * pedido, todas a la vez, y con el volumen de Black Week (60+ pedidos en la
+ * ventana) Shopify respondía 429 y la revisión no corría (29–30 nov 2026).
+ */
 async function pagosConPedidoEnShopify(desde: Date): Promise<Set<string>> {
   const { url, headers } = shopifyBase();
-  const r = await fetch(`${url}/orders.json?status=any&created_at_min=${desde.toISOString()}&limit=250&fields=id,payment_gateway_names`, {
-    headers, signal: AbortSignal.timeout(15_000), cache: 'no-store',
-  });
-  if (!r.ok) throw new Error(`Shopify respondió HTTP ${r.status} al listar pedidos`);
-  const pedidos = ((await r.json())?.orders || []) as Array<{ id: number; payment_gateway_names?: string[] }>;
-  const conWompi = pedidos.filter((o) => (o.payment_gateway_names || []).some((g) => /wompi/i.test(g)));
   const ids = new Set<string>();
-  await Promise.all(conWompi.map(async (o) => {
-    const t = await fetch(`${url}/orders/${o.id}/transactions.json`, { headers, signal: AbortSignal.timeout(15_000), cache: 'no-store' });
-    if (!t.ok) throw new Error(`Shopify respondió HTTP ${t.status} al leer el pago del pedido ${o.id}`);
-    for (const tx of ((await t.json())?.transactions || []) as any[]) {
-      if (tx.payment_id) ids.add(String(tx.payment_id));
-      if (tx.authorization) ids.add(String(tx.authorization));
+  let cursor: string | null = null;
+  for (let pagina = 0; pagina < 10; pagina++) {
+    const r: Response = await fetch(`${url}/graphql.json`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000), cache: 'no-store',
+      body: JSON.stringify({
+        query: `query($c: String, $q: String!) { orders(first: 100, after: $c, query: $q) {
+          pageInfo { hasNextPage endCursor } nodes { transactions(first: 10) { paymentId authorizationCode } } } }`,
+        variables: { c: cursor, q: `created_at:>='${desde.toISOString()}'` },
+      }),
+    });
+    if (!r.ok) throw new Error(`Shopify respondió HTTP ${r.status} al leer los pagos de los pedidos`);
+    const j: any = await r.json();
+    if (j?.errors) throw new Error(`Shopify no pudo leer los pagos de los pedidos: ${JSON.stringify(j.errors).slice(0, 200)}`);
+    const pedidos: {
+      nodes?: Array<{ transactions?: Array<{ paymentId?: string | null; authorizationCode?: string | null }> }>;
+      pageInfo?: { hasNextPage: boolean; endCursor: string | null };
+    } | undefined = j?.data?.orders;
+    for (const o of pedidos?.nodes || []) {
+      for (const tx of o.transactions || []) {
+        if (tx.paymentId) ids.add(String(tx.paymentId));
+        if (tx.authorizationCode) ids.add(String(tx.authorizationCode));
+      }
     }
-  }));
+    if (!pedidos?.pageInfo?.hasNextPage) break;
+    cursor = pedidos.pageInfo.endCursor;
+  }
   return ids;
 }
 

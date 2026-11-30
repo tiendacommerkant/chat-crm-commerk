@@ -170,6 +170,46 @@ describe('Pagos de la tienda sin pedido en Shopify', () => {
     ];
     expect(pagosSinPedido(otros, new Set(), ahora)).toEqual([]);
   });
+
+  describe('revisión completa (Wompi + Shopify)', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('con 64 pedidos en la ventana hace UNA consulta a Shopify (antes una por pedido → HTTP 429 el 29–30 nov)', async () => {
+      const ahora = new Date('2026-11-30T15:00:00Z');
+      const pago = (reference: string, minutos: number) => {
+        const cuando = new Date(ahora.getTime() - minutos * 60_000).toISOString();
+        return { ...pagoKevin, reference, created_at: cuando, finalized_at: cuando };
+      };
+      const transacciones = [pago('rConPedido', 60), pago('rSinPedido', 90)];
+      const pedidos = Array.from({ length: 64 }, (_, i) => ({ transactions: [{ paymentId: i === 0 ? 'rConPedido' : `rOtro${i}`, authorizationCode: null }] }));
+      const fetchFalso = vi.fn(async (url: string) => {
+        if (url.includes('wompi.co')) return Response.json({ data: transacciones });
+        if (url.endsWith('/graphql.json')) return Response.json({ data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: pedidos } } });
+        return new Response('no debería llamarse', { status: 429 });
+      });
+      vi.stubGlobal('fetch', fetchFalso);
+      sim.eventos.length = 0;
+      const { vigilarPagosTienda } = await import('@/lib/vigilancia-tienda');
+
+      expect(await vigilarPagosTienda(ahora)).toEqual({ aprobados: 2, sin_pedido: 1, alertados: 1 });
+      const urls = fetchFalso.mock.calls.map(([u]) => String(u));
+      expect(urls.filter((u) => u.endsWith('/graphql.json'))).toHaveLength(1);
+      expect(urls.some((u) => u.includes('transactions.json'))).toBe(false);
+      expect(sim.eventos).toEqual([expect.objectContaining({ nivel: 'error', origen: 'wompi', mensaje: expect.stringContaining('rSinPedido') })]);
+    });
+
+    it('si Shopify responde con error, la revisión falla con un mensaje claro (no alerta pagos a ciegas)', async () => {
+      const ahora = new Date('2026-11-30T15:00:00Z');
+      const cuando = new Date(ahora.getTime() - 60 * 60_000).toISOString();
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => url.includes('wompi.co')
+        ? Response.json({ data: [{ ...pagoKevin, created_at: cuando, finalized_at: cuando }] })
+        : Response.json({ errors: [{ message: 'Throttled' }] })));
+      sim.eventos.length = 0;
+      const { vigilarPagosTienda } = await import('@/lib/vigilancia-tienda');
+      await expect(vigilarPagosTienda(ahora)).rejects.toThrow(/no pudo leer los pagos.*Throttled/);
+      expect(sim.eventos).toEqual([]);
+    });
+  });
 });
 
 describe('Estados de pedidos al día con Shopify', () => {
