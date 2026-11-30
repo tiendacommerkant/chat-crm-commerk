@@ -11,7 +11,7 @@ import {
   clavesCliente, llaveDireccion, agruparPorCliente, revisarPedido, pedidoConGorraDe,
   revisarPedidosRepartidos, unidadesPagas, gorrasDelPedido, type PedidoTienda,
 } from '@/lib/pedidos-repartidos';
-import { pedidoConGorraRegistrado, lineaRegalo, textoTemporadaSofi } from '@/lib/temporada';
+import { pedidoConGorraRegistrado, lineaRegalo, textoTemporadaSofi, regaloAplica, REGALO } from '@/lib/temporada';
 import { registrarEvento } from '@/lib/eventos';
 
 const GORRA = 8965998510217;
@@ -109,11 +109,35 @@ describe('Gorra una por cliente y límite del día', () => {
     expect(pedidoConGorraRegistrado(registro)).toBe('#2790');
     expect(pedidoConGorraRegistrado([{ ...registro[1], estado_financiero: 'refunded' }])).toBeNull();
     const nov27 = new Date('2026-11-27T15:00:00Z');
-    expect(lineaRegalo(250000, null, nov27)).toContain('una por cliente');
-    expect(lineaRegalo(250000, '#2790', nov27)).toBe('');
-    expect(lineaRegalo(150000, null, nov27)).toBe('');
-    expect(textoTemporadaSofi(nov27)).toContain('UNA POR CLIENTE');
-    expect(textoTemporadaSofi(nov27)).not.toContain('una por pedido');
+    REGALO.activo = true; // como estaba hasta el 30 nov
+    try {
+      expect(lineaRegalo(250000, null, nov27)).toContain('una por cliente');
+      expect(lineaRegalo(250000, '#2790', nov27)).toBe('');
+      expect(lineaRegalo(150000, null, nov27)).toBe('');
+      expect(textoTemporadaSofi(nov27)).toContain('UNA POR CLIENTE');
+      expect(textoTemporadaSofi(nov27)).not.toContain('una por pedido');
+    } finally { REGALO.activo = false; }
+  });
+});
+
+describe('Gorra agotada y fin de Black Week (30 nov)', () => {
+  it('con la gorra apagada no se ofrece ni se agrega en el chat', () => {
+    expect(REGALO.activo).toBe(false);
+    const hoy = new Date('2026-11-30T17:00:00Z');
+    expect(regaloAplica(450000, hoy)).toBe(false);
+    expect(lineaRegalo(450000, null, hoy)).toBe('');
+    const texto = textoTemporadaSofi(hoy);
+    expect(texto).toContain('SE AGOTÓ');
+    expect(texto).not.toContain('va de regalo una gorra');
+  });
+
+  it('desde el 1 dic Sofi dice que Black Week ya terminó (no que "todavía no empieza")', () => {
+    const ultimoDia = textoTemporadaSofi(new Date('2026-12-01T04:30:00Z')); // 30 nov 11:30 p. m. en Colombia
+    expect(ultimoDia).toContain('ESTAMOS EN BLACK WEEK');
+    const dic1 = textoTemporadaSofi(new Date('2026-12-01T13:00:00Z'));
+    expect(dic1).toContain('YA TERMINÓ');
+    expect(dic1).not.toContain('Todavía no empieza');
+    expect(textoTemporadaSofi(new Date('2026-11-20T13:00:00Z'))).toContain('Todavía no empieza');
   });
 });
 
