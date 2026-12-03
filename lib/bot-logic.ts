@@ -177,7 +177,101 @@ async function conGorraRecibida(context: BotContext): Promise<BotContext> {
   }
 }
 
-async function procesarMensajeBotInterno(
+/**
+ * El carrito guardado se cobra al precio de HOY. Cada producto entra al carrito
+ * con el precio de ese momento y antes se quedaba así para siempre: Ximena lo
+ * armó el 30 nov en Black Week, volvió el 2 dic, preguntó si los valores
+ * cambiaron, Sofi le dijo que no y pagó $157.684 con precios de oferta (#2885;
+ * normal eran $174.800). Ahora, antes de responder, el carrito se compara con
+ * el catálogo vigente (el mismo de la tienda, ver lib/precios-mercado.ts) y se
+ * le avisa al cliente qué cambió.
+ */
+async function procesarMensajeBotInterno(mensaje: string, context: BotContext): Promise<BotResponse> {
+  const vigente = await carritoAlPrecioDeHoy(mensaje, context);
+  if (vigente.respuesta) return vigente.respuesta;
+  const r = await procesarMensajeBotPaso(mensaje, vigente.context);
+  // Si con esta respuesta el carrito se vació (canceló, o pasó a otro tema), no hay nada que avisar
+  const sigueElCarrito = (r.metadata?.pending_cart || []).length > 0;
+  return vigente.aviso && sigueElCarrito ? { ...r, texto: `${vigente.aviso}\n\n${r.texto}` } : r;
+}
+
+export interface CambioDePrecio { titulo: string; antes: number; ahora: number }
+
+/** El carrito con el precio vigente de cada producto (o de su botella, en los kits). */
+export function carritoConPreciosVigentes(cart: CartItem[], productos: Producto[]): { cart: CartItem[]; cambios: CambioDePrecio[] } {
+  const cambios: CambioDePrecio[] = [];
+  const nuevo = cart.map((item) => {
+    const producto = productos.find((p) => p.shopify_id === item.shopify_id);
+    if (!producto) return item;
+    const variante = varianteDe(producto, item.variant_id);
+    // Un kit sin la botella identificada no tiene un precio cierto: se deja como está
+    if (variantesDe(producto).length > 0 && !variante) return item;
+    const precio = Number(variante ? variante.precio : producto.precio);
+    if (!(precio > 0) || Math.abs(precio - item.precio) < 1) return item;
+    cambios.push({ titulo: item.titulo, antes: item.precio, ahora: precio });
+    return { ...item, precio };
+  });
+  return { cart: nuevo, cambios };
+}
+
+/** "Precios actualizados en tu carrito": qué cambió y el total nuevo. */
+export function avisoCambioDePrecios(cambios: CambioDePrecio[], cart: CartItem[]): string {
+  const subieron = cambios.every((c) => c.ahora > c.antes);
+  const { total, costoEnvio } = calcularTotalesCarrito(cart);
+  return (
+    `📢 *Precios actualizados en tu carrito*\n` +
+    (subieron
+      ? `Desde que lo armaste terminó la promoción y ${cambios.length > 1 ? 'estos productos volvieron' : 'este producto volvió'} a su precio normal:\n`
+      : `Desde que lo armaste cambiaron algunos precios:\n`) +
+    cambios.map((c) => `• ${c.titulo}: antes ${formatearPrecioCOP(c.antes)} → ahora *${formatearPrecioCOP(c.ahora)}*`).join('\n') +
+    `\n*Nuevo total: ${formatearPrecioCOP(total)}*${costoEnvio === 0 ? ' (envío gratis)' : ` (con envío de ${formatearPrecioCOP(costoEnvio)})`}`
+  );
+}
+
+async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promise<{ context: BotContext; aviso: string; respuesta?: BotResponse }> {
+  const ultimoBot = context.estado ? null : [...context.mensajes_previos].reverse().find((m) => m.tipo === 'bot');
+  const datos: Record<string, any> | null | undefined = context.estado ? context.estado.datos : ultimoBot?.metadata;
+  const cart: CartItem[] = datos?.pending_cart || [];
+  if (!datos || cart.length === 0) return { context, aviso: '' };
+  // Con un link de pago recién enviado el precio ya quedó fijado en Wompi: no se toca.
+  // (Pasadas 6 h el paso vence, ver procesarMensajeBotPaso, y un pedido nuevo va al precio de hoy.)
+  const desde = context.estado ? context.estado.updated_at : ultimoBot?.created_at;
+  const horas = desde ? (Date.now() - new Date(desde).getTime()) / 3_600_000 : Infinity;
+  if (datos.awaiting === 'link_enviado' && horas <= 6) return { context, aviso: '' };
+
+  const { cart: nuevo, cambios } = carritoConPreciosVigentes(cart, await obtenerProductosCache());
+  if (cambios.length === 0) return { context, aviso: '' };
+
+  const { subtotal } = calcularTotalesCarrito(nuevo);
+  const recoge = esRecogidaEnTienda(datos.pending_direccion);
+  const costoEnvio = recoge || subtotal >= ENVIO_GRATIS_DESDE ? 0 : COSTO_ENVIO;
+  const nuevosDatos: Record<string, any> = {
+    ...datos,
+    pending_cart: nuevo,
+    // El resumen ya mostrado guardó sus totales: se recalculan con los precios nuevos
+    ...(datos.pending_total ? { pending_subtotal: subtotal, pending_costo_envio: costoEnvio, pending_total: subtotal + costoEnvio } : {}),
+  };
+  const contexto: BotContext = context.estado
+    ? { ...context, estado: { ...context.estado, datos: nuevosDatos } }
+    : { ...context, mensajes_previos: context.mensajes_previos.map((m) => (m === ultimoBot ? { ...m, metadata: nuevosDatos } : m)) };
+  const aviso = avisoCambioDePrecios(cambios, nuevo);
+
+  // Iba a confirmar el resumen con los precios viejos: no se genera el link
+  // con otro total sin que lo vea. Se muestra el resumen nuevo y se pregunta otra vez.
+  if (datos.awaiting === 'confirmacion' && horas <= 6 && esConfirmacion(mensaje.trim().toLowerCase())) {
+    return {
+      context: contexto,
+      aviso,
+      respuesta: {
+        texto: `${aviso}\n\n${textoCarritoResumen(nuevo, contexto)}\n\n¿Confirmamos el pedido con estos precios?\n*SI* para pagar | *NO* para cancelar`,
+        metadata: { ...nuevosDatos, awaiting: 'confirmacion' },
+      },
+    };
+  }
+  return { context: contexto, aviso };
+}
+
+async function procesarMensajeBotPaso(
   mensaje: string,
   context: BotContext
 ): Promise<BotResponse> {
