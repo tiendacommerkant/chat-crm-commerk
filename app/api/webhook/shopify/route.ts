@@ -25,6 +25,7 @@ import {
 import type { ShopifyOrder, ShopifyCheckout } from '@/types';
 import { guardarCheckout } from '@/lib/carritos';
 import { registrarEvento } from '@/lib/eventos';
+import { esPedidoSinCobro, textoPedidoSinCobro } from '@/lib/pedido-sin-cobro';
 
 // Hora del último aviso recibido por tema: los checkouts registrados en
 // Shopify no dejaban filas y no había forma de saber si llegaban.
@@ -126,6 +127,22 @@ async function handleOrderPaid(order: ShopifyOrder) {
   // revisa la tarea de cada 10 minutos (lib/pedidos-repartidos.ts): reconoce al
   // cliente también por cédula y dirección, y aquí Shopify manda este aviso dos
   // veces casi al mismo tiempo (salían dos alertas por pedido).
+
+  // Pedido en $0 sin ningún producto cobrado (#2900, 5 dic: solo la Caja
+  // Cartón): alerta al equipo y NO se le confirma al cliente un pedido vacío.
+  // Se reclama igual que la confirmación porque este aviso llega dos veces.
+  if (esPedidoSinCobro(order as any)) {
+    const { data: reclamado } = await supabaseAdmin
+      .from('pedidos_shopify')
+      .update({ notificado_whatsapp: true })
+      .eq('shopify_order_id', order.id)
+      .eq('notificado_whatsapp', false)
+      .select('shopify_order_id');
+    if (reclamado?.length) {
+      await registrarEvento('error', 'pedidos', textoPedidoSinCobro(order as any, nombreCliente, telefonoFormateado), { shopify_order_id: order.id });
+    }
+    return;
+  }
 
   // 4. Notificar por WhatsApp SOLO para pedidos del sitio web
   // Los pedidos del bot (tag "bot") ya recibieron notificación en el webhook de Wompi
