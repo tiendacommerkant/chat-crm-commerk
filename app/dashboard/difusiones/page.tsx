@@ -124,7 +124,7 @@ function NuevaDifusion({ onClose, onCreada }: { onClose: () => void; onCreada: (
   const [plantilla, setPlantilla] = useState<Plantilla | null>(null);
   const [valores, setValores] = useState<string[]>([]);
   const [boton, setBoton] = useState('');
-  const [seg, setSeg] = useState({ compro: '', sede: '', etiqueta: '', activos_dias: 0 });
+  const [seg, setSeg] = useState({ compro: '', sede: '', etiqueta: '', activos_dias: 0, sin_compra_desde: '' });
   const [audiencia, setAudiencia] = useState<{ total: number; muestra: string[]; costo_estimado: number } | null>(null);
   const [confirmo, setConfirmo] = useState(false);
   const [error, setError] = useState('');
@@ -139,6 +139,9 @@ function NuevaDifusion({ onClose, onCreada }: { onClose: () => void; onCreada: (
   const cuerpo = plantilla?.components?.find((c) => c.type === 'BODY')?.text || '';
   const nVars = useMemo(() => { const n = Array.from(cuerpo.matchAll(/\{\{(\d+)\}\}/g)).map((m: any) => Number(m[1])); return n.length ? Math.max(...n) : 0; }, [cuerpo]);
   const urlBoton = plantilla?.components?.find((c) => c.type === 'BUTTONS')?.buttons?.find((b: any) => b.type === 'URL' && /\{\{1\}\}/.test(b.url || ''));
+  // Las de carrusel (fotos por tarjeta) no se arman desde esta pantalla: sin
+  // sus tarjetas Meta rechaza cada envío. Se programan con sus tarjetas guardadas.
+  const esCarrusel = !!plantilla?.components?.some((c) => c.type === 'CAROUSEL');
   const vista = cuerpo.replace(/\{\{(\d+)\}\}/g, (_: string, i: string) => (valores[Number(i) - 1] || `[campo ${i}]`).replace(/\{nombre\}/gi, 'Laura'));
 
   const elegir = (p: Plantilla | null) => {
@@ -172,7 +175,7 @@ function NuevaDifusion({ onClose, onCreada }: { onClose: () => void; onCreada: (
     onCreada(j.difusion.id, !!j.programada);
   };
 
-  const listo = nombre.trim() && plantilla && valores.every((v) => v.trim()) && (!urlBoton || boton.trim()) && audiencia?.total && confirmo;
+  const listo = nombre.trim() && plantilla && !esCarrusel && valores.every((v) => v.trim()) && (!urlBoton || boton.trim()) && audiencia?.total && confirmo;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={onClose}>
@@ -189,6 +192,9 @@ function NuevaDifusion({ onClose, onCreada }: { onClose: () => void; onCreada: (
             <option value="">Elige una plantilla aprobada…</option>
             {plantillas.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.category === 'MARKETING' ? 'marketing' : 'servicio'}</option>)}
           </select>
+          {esCarrusel && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Esta plantilla es un carrusel con fotos de productos. Se programa con sus tarjetas ya preparadas, no desde este formulario.</p>
+          )}
           {plantilla && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
@@ -225,6 +231,8 @@ function NuevaDifusion({ onClose, onCreada }: { onClose: () => void; onCreada: (
               <option value={0}>Sin importar cuándo escribieron</option><option value={30}>Escribieron en los últimos 30 días</option>
               <option value={90}>Escribieron en los últimos 90 días</option><option value={180}>Escribieron en los últimos 6 meses</option>
             </select>
+            <label className="block sm:col-span-2"><span className="text-[11px] text-slate-500">Que no hayan comprado desde (opcional; se revisa a la hora del envío)</span>
+              <input type="date" className={inputCls} value={seg.sin_compra_desde} onChange={(e) => setSeg({ ...seg, sin_compra_desde: e.target.value })} /></label>
           </div>
           <div className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-700">
             {audiencia === null ? 'Calculando…' : <>

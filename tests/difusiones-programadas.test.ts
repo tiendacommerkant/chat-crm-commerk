@@ -19,7 +19,8 @@ const db = vi.hoisted(() => {
       neq: (k: string, v: any) => { filtros.push((f) => f[k] !== v); return q; },
       in: (k: string, v: any[]) => { filtros.push((f) => v.includes(f[k])); return q; },
       or: (expr: string) => { if (expr.startsWith('enviado_en.is.null')) filtros.push((f) => !f.enviado_en); return q; },
-      not: () => q, is: () => q, gte: () => q, lt: () => q, order: () => q, limit: () => q,
+      gte: (k: string, v: any) => { filtros.push((f) => f[k] === undefined || String(f[k]) >= String(v)); return q; },
+      not: () => q, is: () => q, lt: () => q, order: () => q, limit: () => q,
       single: () => { unico = true; return q; }, maybeSingle: () => { unico = true; return q; },
       then: (ok: any, mal: any) => {
         const filas = (tablas[tabla] ||= []);
@@ -50,8 +51,15 @@ vi.mock('@/lib/whatsapp', () => ({ enviarPlantillaWhatsApp: wa.enviar, esIdUsuar
 vi.mock('@/lib/costos', () => ({ registrarEnvioPlantilla: vi.fn(async () => {}), TARIFA_WA_MARKETING: 0.0125, TARIFA_WA_UTILITY: 0.0012, USD_A_COP: 4000 }));
 vi.mock('@/lib/eventos', () => ({ registrarEvento: vi.fn(async () => {}) }));
 vi.mock('@/lib/carritos', () => ({ celularColombiano: (t: string) => (/^573\d{9}$/.test(t) ? t : null) }));
+// Precios de Shopify para las tarjetas del carrusel: tres botellas, una agotada
+const shop = vi.hoisted(() => ({ producto: vi.fn(async (_id: string) => ({ variants: [
+  { price: '153400.00', inventory_policy: 'deny', inventory_management: 'shopify', inventory_quantity: 3 },
+  { price: '79700.00', inventory_policy: 'deny', inventory_management: 'shopify', inventory_quantity: 5 },
+  { price: '50000.00', inventory_policy: 'deny', inventory_management: 'shopify', inventory_quantity: 0 },
+] })) }));
+vi.mock('@/lib/shopify', () => ({ obtenerProductoShopify: shop.producto, formatearPrecioCOP: (n: number) => `$${n.toLocaleString('es-CO')}` }));
 
-import { enviarDifusionesProgramadas, enviarLote, difusionLista, prepararParametros } from '@/lib/difusiones';
+import { enviarDifusionesProgramadas, enviarLote, difusionLista, prepararParametros, obtenerAudiencia } from '@/lib/difusiones';
 import { registrarEvento } from '@/lib/eventos';
 
 const BLACK_WEEK = {
@@ -128,5 +136,64 @@ describe('Difusión programada', () => {
     expect(wa.enviar).toHaveBeenCalledTimes(1);
     expect((wa.enviar.mock.calls[0] as any[])[0]).toBe('573119998888');
     expect(r.procesados).toBe(1);
+  });
+});
+
+describe('Difusión con carrusel (Navidad 2026)', () => {
+  const NAVIDAD = {
+    id: 'nav', nombre: 'Navidad 2026 · carrusel', plantilla: 'navidad_carrusel_regalos', idioma: 'es', estado: 'enviando',
+    parametros: {
+      cuerpo: ['{nombre}'], texto: 'Hola {nombre} 🎄 ¡Arrancó la Novena de Aguinaldos!',
+      tarjetas: [
+        { producto_id: '111', nombre: 'Kit Ejecutivo Ron Viejo de Caldas', imagen_id: 'media-1', boton: 'products/kit-ejecutivo?utm_campaign=navidad', precio: '$153.400' },
+        { producto_id: '222', nombre: 'Kit Cooler Tienda Commerk', imagen_id: 'media-2', boton: 'products/kit-cooler?utm_campaign=navidad', precio: '$124.360' },
+      ],
+    },
+    segmento: {}, total: 1, enviados: 0, fallidos: 0,
+  };
+
+  it('manda cada tarjeta con su foto, el precio de hoy, "Comprar" y "Pedir a Sofi" con el producto', async () => {
+    db.tablas.difusiones = [{ ...NAVIDAD }];
+    db.tablas.difusion_envios = [{ id: 'e1', difusion_id: 'nav', cliente_id: 'c1', telefono: '573001234567', nombre: 'Laura 😘', estado: 'pendiente', enviado_en: null }];
+    await enviarLote('nav');
+
+    expect(wa.enviar).toHaveBeenCalledTimes(1);
+    const [tel, plantilla, idioma, components] = (wa.enviar.mock.calls[0] as unknown) as [string, string, string, any[]];
+    expect([tel, plantilla, idioma]).toEqual(['573001234567', 'navidad_carrusel_regalos', 'es']);
+    expect(components[0]).toEqual({ type: 'body', parameters: [{ type: 'text', text: 'Laura' }] });
+    const carrusel = components.find((c) => c.type === 'carousel');
+    expect(carrusel.cards).toHaveLength(2);
+    expect(carrusel.cards[0]).toEqual({
+      card_index: 0,
+      components: [
+        { type: 'header', parameters: [{ type: 'image', image: { id: 'media-1' } }] },
+        // El más barato con unidades ($79.700), no la botella agotada de $50.000
+        { type: 'body', parameters: [{ type: 'text', text: '$79.700' }] },
+        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: 'products/kit-ejecutivo?utm_campaign=navidad' }] },
+        { type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: 'producto:Kit Ejecutivo Ron Viejo de Caldas' }] },
+      ],
+    });
+    expect(carrusel.cards[1].card_index).toBe(1);
+    // Sin el botón suelto de las plantillas de texto
+    expect(components.some((c) => c.type === 'button')).toBe(false);
+
+    // En el chat queda el mensaje con los productos y sus precios
+    const msg = db.tablas.mensajes?.[0];
+    expect(msg.contenido).toContain('Hola Laura 🎄');
+    expect(msg.contenido).toContain('• Kit Ejecutivo Ron Viejo de Caldas — $79.700');
+    expect(db.tablas.difusiones[0].estado).toBe('completada');
+  });
+
+  it('el recordatorio del 17 no le llega a quien ya compró desde el 16 (tienda o chat)', async () => {
+    db.tablas.clientes.push({ id: 'c3', telefono: '573155554444', nombre: 'Ana', politicas_aceptadas: true, no_publicidad: false });
+    db.tablas.pedidos_shopify = [
+      { cliente_id: null, telefono: '573001234567', estado_financiero: 'paid', shopify_created_at: '2026-12-16T15:00:00' }, // Laura compró en la tienda el 16
+      { cliente_id: 'c2', telefono: '573119998888', estado_financiero: 'paid', shopify_created_at: '2026-12-02T10:00:00' }, // compra vieja: sí lo recibe
+    ];
+    db.tablas.ventas = [{ cliente_id: 'c3', estado: 'pagado', created_at: '2026-12-16T20:00:00Z' }]; // Ana compró por Sofi el 16
+    const lista = await obtenerAudiencia({ sin_compra_desde: '2026-12-16' });
+    expect(lista.map((d) => d.cliente_id)).toEqual(['c2']);
+    // Sin el filtro le llega a los tres
+    expect((await obtenerAudiencia({})).length).toBe(3);
   });
 });

@@ -11,12 +11,57 @@ import { celularColombiano } from './carritos';
 import { registrarEnvioPlantilla, TARIFA_WA_MARKETING, TARIFA_WA_UTILITY, USD_A_COP } from './costos';
 import { registrarEvento } from './eventos';
 import { primerNombre } from './nombre';
+import { obtenerProductoShopify, formatearPrecioCOP } from './shopify';
+
+/**
+ * Tarjeta de una plantilla de carrusel (Navidad 2026): foto (id de WhatsApp,
+ * dura 30 días), final del enlace de "Comprar" y el producto de Shopify del
+ * que sale el precio. El precio se pone al enviar (el más bajo de las
+ * variantes con unidades), así nunca sale un precio viejo. El botón rápido
+ * lleva "producto:<nombre>" para que Sofi sepa cuál tocó el cliente.
+ */
+export interface Tarjeta { producto_id: string; nombre: string; imagen_id: string; boton: string; precio?: string }
+
+const cachePrecios = new Map<string, { precio: string; hasta: number }>();
+
+/** Precio de hoy de cada tarjeta ("$ 79.700"); si Shopify no responde, el guardado al programar. */
+export async function preciosDeTarjetas(tarjetas: Tarjeta[]): Promise<string[]> {
+  return Promise.all(tarjetas.map(async (t) => {
+    const c = cachePrecios.get(t.producto_id);
+    if (c && c.hasta > Date.now()) return c.precio;
+    const p = await obtenerProductoShopify(t.producto_id);
+    const variantes = (p?.variants || []).map((v: any) => ({ precio: Number(v.price), hay: v.inventory_policy === 'continue' || !v.inventory_management || (v.inventory_quantity || 0) > 0 }))
+      .filter((v) => v.precio > 0);
+    const base = variantes.some((v) => v.hay) ? variantes.filter((v) => v.hay) : variantes;
+    if (!base.length) return t.precio || '';
+    const precio = formatearPrecioCOP(Math.min(...base.map((v) => v.precio)));
+    cachePrecios.set(t.producto_id, { precio, hasta: Date.now() + 10 * 60_000 });
+    return precio;
+  }));
+}
+
+/** Componentes de envío de una plantilla de carrusel (foto, precio, "Comprar" y "Pedir a Sofi" por tarjeta). */
+export function componentesCarrusel(tarjetas: Tarjeta[], precios: string[]) {
+  return {
+    type: 'carousel',
+    cards: tarjetas.map((t, i) => ({
+      card_index: i,
+      components: [
+        { type: 'header', parameters: [{ type: 'image', image: { id: t.imagen_id } }] },
+        ...(precios[i] ? [{ type: 'body', parameters: [{ type: 'text', text: precios[i] }] }] : []),
+        { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: t.boton }] },
+        { type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: `producto:${t.nombre}`.slice(0, 128) }] },
+      ],
+    })),
+  };
+}
 
 export interface Segmento {
   compro?: 'si' | 'no' | '';   // compró alguna vez (tienda o bot)
   sede?: string;                // sede preferida
   etiqueta?: string;            // etiqueta de su conversación
   activos_dias?: number;        // escribió en los últimos N días
+  sin_compra_desde?: string;    // AAAA-MM-DD: no ha comprado desde ese día (recordatorio a quien aún no compra)
 }
 
 export interface Destinatario { cliente_id: string; telefono: string; nombre: string | null }
@@ -66,6 +111,17 @@ export async function obtenerAudiencia(seg: Segmento): Promise<Destinatario[]> {
     const compro = (c: any) => ids.has(c.id) || tels.has(celularColombiano(c.telefono));
     lista = lista.filter((c) => (seg.compro === 'si' ? compro(c) : !compro(c)));
   }
+  if (seg.sin_compra_desde && /^\d{4}-\d{2}-\d{2}$/.test(seg.sin_compra_desde)) {
+    // Se arma a la hora del envío: quien compró en la tienda o en el chat desde ese día no lo recibe
+    const desde = `${seg.sin_compra_desde}T05:00:00.000Z`; // medianoche en Colombia (las fechas se guardan en UTC)
+    const [{ data: pedidos }, { data: ventas }] = await Promise.all([
+      supabaseAdmin.from('pedidos_shopify').select('cliente_id, telefono').in('estado_financiero', ['paid', 'partially_refunded']).gte('shopify_created_at', desde).limit(20000),
+      supabaseAdmin.from('ventas').select('cliente_id').eq('estado', 'pagado').gte('created_at', desde).limit(20000),
+    ]);
+    const ids = new Set([...(pedidos || []), ...(ventas || [])].map((p: any) => p.cliente_id).filter(Boolean));
+    const tels = new Set((pedidos || []).map((p: any) => celularColombiano(p.telefono)).filter(Boolean));
+    lista = lista.filter((c) => !ids.has(c.id) && !tels.has(celularColombiano(c.telefono)));
+  }
   if (seg.etiqueta) {
     const ids = await idsDeConversaciones((q) => q.eq('etiqueta', seg.etiqueta));
     lista = lista.filter((c) => ids.has(c.id));
@@ -111,11 +167,14 @@ export async function enviarLote(difusionId: string, tamano = 20, concurrencia =
     : { data: [] as any[] };
 
   const params = dif.parametros || {};
+  const tarjetas: Tarjeta[] = Array.isArray(params.tarjetas) ? params.tarjetas : [];
+  const precios = tarjetas.length && ((lote as any[]) || []).length ? await preciosDeTarjetas(tarjetas) : [];
   const enviarUno = async (e: any) => {
     const cuerpo = prepararParametros(params.cuerpo || [], e.nombre);
     const components: any[] = [];
     if (cuerpo.length) components.push({ type: 'body', parameters: cuerpo.map((t) => ({ type: 'text', text: t })) });
-    if (params.boton) components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(params.boton) }] });
+    if (tarjetas.length) components.push(componentesCarrusel(tarjetas, precios));
+    else if (params.boton) components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(params.boton) }] });
 
     const r = await enviarPlantillaWhatsApp(e.telefono, dif.plantilla, dif.idioma || 'es', components);
     registrarEnvioPlantilla(dif.plantilla, r.success).catch(() => {});
@@ -131,7 +190,8 @@ export async function enviarLote(difusionId: string, tamano = 20, concurrencia =
       if (e.cliente_id) {
         try {
           const conv = await obtenerConversacionActiva(e.cliente_id);
-          const texto = (params.texto || `Difusión: ${dif.nombre}`).replace(/\{nombre\}/gi, (e.nombre || '').split(' ')[0] || 'cliente');
+          const productos = tarjetas.length ? `\n\n🛍️ Productos del carrusel:\n${tarjetas.map((t, i) => `• ${t.nombre}${precios[i] ? ` — ${precios[i]}` : ''}`).join('\n')}` : '';
+          const texto = (params.texto || `Difusión: ${dif.nombre}`).replace(/\{nombre\}/gi, (e.nombre || '').split(' ')[0] || 'cliente') + productos;
           await supabaseAdmin.from('mensajes').insert({
             conversacion_id: conv.id, tipo: 'bot', contenido: texto,
             metadata: { tipo_wa: 'template', plantilla: dif.plantilla, difusion_id: dif.id, whatsapp_message_id: r.messageId || null },

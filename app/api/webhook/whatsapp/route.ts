@@ -274,9 +274,13 @@ export async function POST(req: Request) {
             metadata.interactive_title = reply?.title || '';
 
           } else if (msgType === 'button') {
-            // Botón de respuesta rápida de una plantilla: llega con su texto
-            texto = message.button?.text || '';
-            metadata.button_payload = message.button?.payload || '';
+            // Botón de respuesta rápida de una plantilla: llega con su texto.
+            // En el carrusel de Navidad cada tarjeta manda "producto:<nombre>"
+            // para que Sofi sepa cuál producto tocó (lib/difusiones.ts).
+            const payload = String(message.button?.payload || '');
+            const producto = payload.match(/^producto:(.+)$/)?.[1]?.trim();
+            texto = producto ? `${message.button?.text || 'Pedir a Sofi'}: ${producto}` : (message.button?.text || '');
+            metadata.button_payload = payload;
 
           } else if (msgType === 'sticker') {
             texto = '🎭 Sticker';

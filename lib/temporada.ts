@@ -72,6 +72,24 @@ export async function varianteRegaloDisponible(): Promise<{ id: number; title: s
   return v ? { id: v.id, title: v.title } : null;
 }
 
+/**
+ * Navidad 2026 (difusiones del 16 y 17 dic). Con la entrega de 3 a 5 días
+ * hábiles (lib/cobertura.ts), lo que se paga hasta el jueves 17 llega a tiempo
+ * para el 24; después de esa fecha Sofi no lo promete.
+ */
+export const NAVIDAD = { corte: '2026-12-17', nochebuena: '2026-12-24' };
+
+function textoNavidad(dia: string): string {
+  if (dia > NAVIDAD.nochebuena) return '';
+  const entrega = dia <= NAVIDAD.corte
+    ? 'Lo que se paga hasta el jueves 17 de diciembre llega a tiempo para el 24 (entrega de 3 a 5 días hábiles desde la confirmación del pago). Anímalo a pagar hoy para asegurarlo, sin presionar.'
+    : 'Ya pasó la fecha (jueves 17 de diciembre) para asegurar la entrega el 24: NO prometas que llega para Nochebuena ni para el 24. Dile con honestidad que la entrega es de 3 a 5 días hábiles desde la confirmación del pago y que, si lo necesita para el 24, puede comprarlo directamente en una de nuestras tiendas.';
+  return `
+- Navidad: ${entrega}
+  Si escribe "Ayúdame a elegir", viene de nuestro mensaje de Navidad: pregúntale para quién es el regalo y cuánto quiere invertir (hasta $90.000, de $90.000 a $230.000, o más) y recomiéndale 2 o 3 opciones del CATÁLOGO (los kits y estuches son ideales para regalar). Si escribe "Pedir a Sofi: <producto>", tocó ese producto en el carrusel de Navidad: búscalo en el CATÁLOGO, confírmale el precio (si el kit se arma con varias botellas, pregúntale cuál quiere) y sigue con el pedido.
+  Tono navideño (Novena, aguinaldos, Nochebuena, la cena del 24); nada de amor y amistad ni amigo secreto. Un regalo de Navidad para su familia o amigos NO es venta empresarial: solo lo es si compra a nombre de una empresa.`;
+}
+
 /** Lo que Sofi debe saber de la temporada (va en su instrucción). LIMITE_DIARIO está arriba. */
 export function textoTemporadaSofi(fecha = new Date()): string {
   const limite = `máximo ${LIMITE_DIARIO.unidades} unidades por cliente al día (sumando la tienda online y este chat; el regalo no cuenta)`;
@@ -86,5 +104,5 @@ export function textoTemporadaSofi(fecha = new Date()): string {
     : `- Gorra de regalo: SE AGOTÓ y la promoción terminó (30 de noviembre). Ya no hay gorra de regalo en ninguna compra: no la ofrezcas, no la menciones como incluida ni la prometas. Si preguntan por ella, di con amabilidad que se agotaron las gorras de la promoción. Los pedidos anteriores que ya la traían no cambian.`;
   return `TEMPORADA (lo que anuncia la tienda; no inventes más):
 - Black Week: del 23 al 30 de noviembre de 2026 hay precios de oferta ("precios rojos") en Ron Viejo de Caldas y Aguardiente Amarillo en tiendacommerkant.com.co. ${bw}
-${gorra}`;
+${gorra}${textoNavidad(dia)}`;
 }
