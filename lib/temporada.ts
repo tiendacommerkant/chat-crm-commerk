@@ -84,7 +84,7 @@ function textoNavidad(dia: string): string {
   if (dia > NAVIDAD.nochebuena) return '';
   const entrega = dia <= NAVIDAD.corte
     ? 'Fecha especial de Navidad: lo que se paga hasta el martes 22 de diciembre llega a más tardar el 24 en la tarde. Anímalo a pagar hoy para asegurarlo, sin presionar.'
-    : 'Ya pasó la fecha (martes 22 de diciembre) para asegurar la entrega el 24: NO prometas que llega para Nochebuena ni para el 24. Dile con honestidad que los pedidos del 23 y el 24 no tienen entrega asegurada para el 24 (normalmente llegan de 3 a 5 días hábiles desde la confirmación del pago) y que, si lo necesita para el 24, puede comprarlo directamente en una de nuestras tiendas.';
+    : 'Ya pasó la fecha (martes 22 de diciembre) para asegurar la entrega el 24: NO prometas que llega para Nochebuena ni para el 24. Dile con honestidad que los pedidos del 23 y el 24 no tienen entrega asegurada para el 24 (normalmente llegan de 3 a 5 días hábiles desde la confirmación del pago) y que, si lo necesita para el 24, puede ir directamente a una de nuestras tiendas, sin prometer que ese producto esté allí (los SOLO ONLINE no están en las tiendas).';
   return `
 - Navidad: ${entrega}
   Si escribe "Ayúdame a elegir", viene de nuestro mensaje de Navidad: pregúntale para quién es el regalo y cuánto quiere invertir (hasta $90.000, de $90.000 a $230.000, o más) y recomiéndale 2 o 3 opciones del CATÁLOGO (los kits y estuches son ideales para regalar). Si escribe "Pedir a Sofi: <producto>", tocó ese producto en el carrusel de Navidad: búscalo en el CATÁLOGO, confírmale el precio (si el kit se arma con varias botellas, pregúntale cuál quiere) y sigue con el pedido.

@@ -176,3 +176,32 @@ describe('Estuche Oscuro (24 nov)', () => {
     expect(sistema).toMatch(/va SOLA, sin estuche ni vaso/);
   });
 });
+
+// Estuche Oscuro SOLO ONLINE (16 dic): Sofi dijo "el Oscuro suele estar en
+// todas" y "en CC Fabricato puedes comprarlo directo en tienda"; el estuche solo
+// se vende por la página y este chat, y un cliente llegó molesto a una tienda.
+describe('Estuche Oscuro solo online (16 dic)', () => {
+  beforeEach(() => {
+    sim.crear.mockReset();
+    sim.crear.mockResolvedValue({ content: [{ type: 'text', text: '{"texto":"Ese es exclusivo de la tienda online","accion":"continuar"}' }], usage: {} });
+  });
+
+  it('el catálogo lo marca SOLO ONLINE (solo a él) y Sofi tiene la regla de las tiendas físicas', async () => {
+    const { productos } = await import('./apoyo/simulador');
+    const p = productos.find((x: any) => !x.metadata?.variantes?.length && x.precio > 0 && x.inventario > 0)!;
+    const original = p.shopify_id;
+    p.shopify_id = '8950583328905';
+    try {
+      await procesarMensajeSofi('¿lo consigo en la tienda de Fabricato?', contexto());
+      const sistema: string = sim.crear.mock.calls[0][0].system[0].text;
+      const linea = sistema.split('\n').find((l) => l.includes('[ID:8950583328905]'))!;
+      expect(linea).toContain(`${p.titulo} · SOLO ONLINE | `);
+      expect(sistema.match(/ · SOLO ONLINE \| /g)).toHaveLength(1);
+      expect(sistema).toMatch(/NUNCA digas que un producto está, "suele estar", se consigue o se puede comprar en una sede/);
+      expect(sistema).toMatch(/"SOLO ONLINE" en el CATÁLOGO se venden ÚNICAMENTE por la página web y por este chat/);
+      expect(sistema).toMatch(/los SOLO ONLINE no están en las tiendas/);
+    } finally {
+      p.shopify_id = original;
+    }
+  });
+});

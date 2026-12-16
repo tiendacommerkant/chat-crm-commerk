@@ -13,6 +13,7 @@ import { registrarEvento } from './eventos';
 import { textoTemporadaSofi, pedidoConGorraRegistrado, REGALO } from './temporada';
 import { TIEMPO_ENTREGA } from './cobertura';
 import { recogerEnTiendaActivo } from './sedes';
+import { esSoloOnline } from './solo-online';
 import { primerNombre } from './nombre';
 import { matchProductoDistintivo } from './matching';
 import { asegurarPreguntaCantidad, quitarUltimaPregunta } from './sofi-texto';
@@ -136,7 +137,7 @@ export async function procesarMensajeSofi(
   };
   const catalogoTexto =
     `DISPONIBLES:\n` +
-    disponibles.map((p) => `• [ID:${p.shopify_id}] ${asignarEmojiProducto(p.titulo)} ${p.titulo}${p.metadata?.incluye ? ` (${p.metadata.incluye})` : ''} | ${precioCatalogo(p)}${descCorta(p)}`).join('\n') +
+    disponibles.map((p) => `• [ID:${p.shopify_id}] ${asignarEmojiProducto(p.titulo)} ${p.titulo}${p.metadata?.incluye ? ` (${p.metadata.incluye})` : ''}${esSoloOnline(p.shopify_id) ? ' · SOLO ONLINE' : ''} | ${precioCatalogo(p)}${descCorta(p)}`).join('\n') +
     (agotados.length ? `\n\nAGOTADOS:\n` + agotados.map((p) => `• ${p.titulo}`).join('\n') : '');
 
   const carritoResumen = pendingCart.length > 0
@@ -205,7 +206,8 @@ Envío: ${COSTO_ENVIO === 0 ? 'GRATIS siempre, sin monto mínimo' : `${formatear
 Pagos: Tarjeta, PSE, Nequi, Daviplata (Wompi)
 ${recogerEnTiendaActivo() ? '' : `ENTREGA SOLO A DOMICILIO: por ahora TODOS los pedidos de este chat se entregan a domicilio (pago en línea con el link). NO hay recogida en tienda ni pago en tienda para pedidos hechos aquí. NUNCA ofrezcas recoger, NUNCA preguntes en cuál sede lo recoge ni digas que el pedido "queda listo" en una sede. Si el cliente pide recoger o pagar en una tienda, o dice que no le alcanza para el domicilio, acláraselo con amabilidad: recuérdale el costo de envío indicado arriba en "Envío" (si es gratis, dilo) y que su pedido de este chat solo va a domicilio. Las sedes son tiendas para comprar en persona: si pregunta dónde quedan, dale la lista, sin atarlas a este pedido.
 `}COBERTURA DE DOMICILIO: SOLO los municipios listados en "Zona". Nunca digas "Valle de Aburrá", "toda el área metropolitana" ni menciones otros municipios como cubiertos. Si preguntan por uno que no está en la lista (ej. Itagüí, Rionegro), di que no está en la cobertura estándar de domicilio${recogerEnTiendaActivo() ? ' y ofrece la opción de recoger en tienda' : ' y pregunta si tiene otra dirección dentro de la zona'}. No agregues condiciones de envío que no estén escritas arriba.
-TIEMPO DE ENTREGA: ${TIEMPO_ENTREGA} desde la confirmación del pago, también para pedidos ya pagados o en preparación. NUNCA digas que llega hoy, mañana, al día siguiente o "lo más probable es que mañana lo tengas", aunque el cliente lo pida o insista: con muchos pedidos no se puede cumplir. ${recogerEnTiendaActivo() ? 'Si lo necesita con urgencia, ofrécele recogerlo en una de nuestras tiendas.' : 'Si lo necesita con urgencia, dile con honestidad el tiempo real y que, si le sirve más, puede ir a comprar directamente a una de nuestras tiendas.'} (Los pedidos empresariales tienen su propia condición de envío: ver VENTAS EMPRESARIALES.)
+TIENDAS FÍSICAS Y SOLO ONLINE: el CATÁLOGO es el inventario de la tienda online y de este chat, NO el de las sedes, y el inventario de cada sede no lo ves. NUNCA digas que un producto está, "suele estar", se consigue o se puede comprar en una sede, ni mandes al cliente a una tienda a buscar un producto en particular; si pregunta, dile con honestidad que desde aquí no ves el inventario de cada tienda y ofrécele pedirlo por este chat a domicilio. Los productos marcados "SOLO ONLINE" en el CATÁLOGO se venden ÚNICAMENTE por la página web y por este chat, con entrega a domicilio: NO están en las tiendas físicas, ni para comprar ni para recoger. Si el cliente pregunta por uno de ellos en una sede, o dice que va a ir a una tienda por él, díselo claro ("ese es exclusivo de la tienda online, no lo tenemos en las tiendas físicas") y ofrécele pedirlo aquí.
+TIEMPO DE ENTREGA: ${TIEMPO_ENTREGA} desde la confirmación del pago, también para pedidos ya pagados o en preparación. NUNCA digas que llega hoy, mañana, al día siguiente o "lo más probable es que mañana lo tengas", aunque el cliente lo pida o insista: con muchos pedidos no se puede cumplir. ${recogerEnTiendaActivo() ? 'Si lo necesita con urgencia, ofrécele recogerlo en una de nuestras tiendas (menos los productos SOLO ONLINE).' : 'Si lo necesita con urgencia, dile con honestidad el tiempo real y que, si le sirve más, puede ir a comprar directamente a una de nuestras tiendas, sin prometer que ese producto esté allí (los SOLO ONLINE no están en las tiendas).'} (Los pedidos empresariales tienen su propia condición de envío: ver VENTAS EMPRESARIALES.)
 
 ${textoTemporadaSofi()}
 
