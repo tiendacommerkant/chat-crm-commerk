@@ -62,6 +62,7 @@ export interface Segmento {
   etiqueta?: string;            // etiqueta de su conversación
   activos_dias?: number;        // escribió en los últimos N días
   sin_compra_desde?: string;    // AAAA-MM-DD: no ha comprado desde ese día (recordatorio a quien aún no compra)
+  excluir_clientes?: string[];  // ids de clientes que no la reciben (ej. contestadores automáticos de negocios)
 }
 
 export interface Destinatario { cliente_id: string; telefono: string; nombre: string | null }
@@ -100,6 +101,11 @@ export async function obtenerAudiencia(seg: Segmento): Promise<Destinatario[]> {
   if (error) throw error;
 
   let lista = (clientes as any[]) || [];
+  // 16 dic: el carrusel les llegó a negocios con contestador automático (y Sofi les respondía)
+  if (Array.isArray(seg.excluir_clientes) && seg.excluir_clientes.length) {
+    const fuera = new Set(seg.excluir_clientes.map(String));
+    lista = lista.filter((c) => !fuera.has(String(c.id)));
+  }
 
   if (seg.compro === 'si' || seg.compro === 'no') {
     const [{ data: pedidos }, { data: ventas }] = await Promise.all([

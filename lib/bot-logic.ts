@@ -56,6 +56,7 @@ import {
   esConfirmacion,
   esNegacion,
   esCancelacion,
+  cancelarEsPagar,
   extraerCantidades,
   quitarNumerosDeProducto,
   quitarAcentos,
@@ -124,6 +125,47 @@ const esRechazoPoliticas = (t: string) => /\bno (acepto|autorizo|quiero (aceptar
  * sigue escribiendo, queda aceptada. Decir que no acepta sí frena la atención.
  */
 export async function procesarMensajeBot(mensaje: string, contexto: BotContext): Promise<BotResponse> {
+  return conservarDatosEnvio(await procesarMensajeBotBase(mensaje, contexto), contexto);
+}
+
+/** Estado con el que llegó el mensaje: el guardado en su tabla o el del último mensaje del bot. */
+function estadoPrevio(context: BotContext): { datos?: Record<string, any> | null; updated_at?: string } | undefined {
+  if (context.estado) return { datos: context.estado.datos, updated_at: context.estado.updated_at };
+  const b = [...context.mensajes_previos].reverse().find((m) => m.tipo === 'bot');
+  return b ? { datos: b.metadata, updated_at: b.created_at } : undefined;
+}
+
+const soloConValor = (d: Record<string, any> | null | undefined): DatosEnvio =>
+  Object.fromEntries(Object.entries(d || {}).filter(([, v]) => v != null && String(v).trim() !== '')) as DatosEnvio;
+
+/**
+ * Datos del domicilio que el cliente ya dio en esta conversación (últimas 48 h).
+ * 16 dic (carrusel de Navidad): cuando Sofi contestaba o ajustaba el carrito en
+ * medio de los datos, el paso se perdía y el cliente recibía la plantilla en
+ * blanco otra vez ("Ya los envié"); dos ventas se fueron a un asesor o se perdieron.
+ */
+export function datosEnvioGuardados(context: BotContext): DatosEnvio {
+  const prev = estadoPrevio(context);
+  if (!prev?.datos) return {};
+  const horas = prev.updated_at ? (Date.now() - new Date(prev.updated_at).getTime()) / 3_600_000 : 0;
+  if (horas > 48) return {};
+  return { ...soloConValor(prev.datos.datos_envio_guardados), ...soloConValor(prev.datos.pending_datos_envio) };
+}
+
+/**
+ * Cada respuesta reemplaza el estado guardado: aquí los datos del domicilio
+ * pasan de un paso al siguiente aunque la respuesta no los traiga. Si la
+ * respuesta sí trae pending_datos_envio, esos mandan (ej. una dirección fuera
+ * de la zona que se descartó).
+ */
+function conservarDatosEnvio(r: BotResponse, context: BotContext): BotResponse {
+  if (!r.metadata) return r;
+  const datos = r.metadata.pending_datos_envio ? soloConValor(r.metadata.pending_datos_envio) : datosEnvioGuardados(context);
+  if (!Object.keys(datos).some((k) => k !== 'telefono')) return r;
+  return { ...r, metadata: { ...r.metadata, datos_envio_guardados: datos } };
+}
+
+async function procesarMensajeBotBase(mensaje: string, contexto: BotContext): Promise<BotResponse> {
   const context = await conGorraRecibida(contexto);
   if (context.cliente.politicas_aceptadas) return procesarMensajeBotInterno(mensaje, context);
 
@@ -186,13 +228,34 @@ async function conGorraRecibida(context: BotContext): Promise<BotContext> {
  * el catálogo vigente (el mismo de la tienda, ver lib/precios-mercado.ts) y se
  * le avisa al cliente qué cambió.
  */
-async function procesarMensajeBotInterno(mensaje: string, context: BotContext): Promise<BotResponse> {
+async function procesarMensajeBotInterno(mensaje: string, contexto: BotContext): Promise<BotResponse> {
+  const context = sinCarritoViejo(mensaje, contexto);
   const vigente = await carritoAlPrecioDeHoy(mensaje, context);
   if (vigente.respuesta) return vigente.respuesta;
   const r = await procesarMensajeBotPaso(mensaje, vigente.context);
   // Si con esta respuesta el carrito se vació (canceló, o pasó a otro tema), no hay nada que avisar
   const sigueElCarrito = (r.metadata?.pending_cart || []).length > 0;
   return vigente.aviso && sigueElCarrito ? { ...r, texto: `${vigente.aviso}\n\n${r.texto}` } : r;
+}
+
+/**
+ * Tocó un producto de una difusión ("Pedir a Sofi: …") o de la tienda ("Me
+ * interesa: …"): un carrito armado hace más de 6 horas no se mezcla con el
+ * pedido nuevo. 16 dic: un set de copas de otro día apareció en el pedido del
+ * estuche, con el aviso de "terminó la promoción", y la clienta pidió un asesor.
+ */
+function sinCarritoViejo(mensaje: string, context: BotContext): BotContext {
+  if (!/^(pedir a sofi|me interesa)\s*:/i.test(mensaje.trim())) return context;
+  const ultimoBot = context.estado ? null : [...context.mensajes_previos].reverse().find((m) => m.tipo === 'bot');
+  const datos: Record<string, any> | null | undefined = context.estado ? context.estado.datos : ultimoBot?.metadata;
+  if (!datos || !(datos.pending_cart || []).length) return context;
+  const desde = context.estado ? context.estado.updated_at : ultimoBot?.created_at;
+  const horas = desde ? (Date.now() - new Date(desde).getTime()) / 3_600_000 : Infinity;
+  if (horas <= 6) return context;
+  const limpio = { ...datos, awaiting: '', pending_cart: [] };
+  return context.estado
+    ? { ...context, estado: { ...context.estado, datos: limpio } }
+    : { ...context, mensajes_previos: context.mensajes_previos.map((m) => (m === ultimoBot ? { ...m, metadata: limpio } : m)) };
 }
 
 export interface CambioDePrecio { titulo: string; antes: number; ahora: number }
@@ -425,7 +488,7 @@ async function procesarMensajeBotPaso(
     ? /^(cancelar|cancel|salir|stop)$/i
     : /^(cancelar|cancel|no quiero|no gracias|salir|stop)$/i;
   if (cancelarAmbiguo.test(textoLower) ||
-      /cancela(r)?\s+(el\s+|mi\s+|la\s+)?(pedido|carrito|compra|todo|orden)/i.test(textoLower)) {
+      (/cancela(r)?\s+(el\s+|mi\s+|la\s+)?(pedido|carrito|compra|todo|orden)/i.test(textoLower) && !cancelarEsPagar(textoLower))) {
     return {
       texto: '✅ Pedido cancelado. Cuando quieras, cuéntame qué necesitas y te ayudo. 😊',
       metadata: { awaiting: '', pending_cart: [] },
@@ -950,7 +1013,7 @@ async function flujoTipoEntrega(e: PasoBot): Promise<BotResponse | null> {
     if (ajuste) return ajuste;
     if (!r.accion && !r.metadata?.awaiting) {
       if (soloDomicilio) {
-        const datos = pedirDatosEnvio(context, pendingCart);
+        const datos = await pedirDatosEnvio(context, pendingCart);
         return { ...datos, texto: `${r.texto}\n\n${datos.texto}` };
       }
       return {
@@ -1020,10 +1083,22 @@ async function flujoRecogerSede(e: PasoBot): Promise<BotResponse | null> {
  * Plantilla de datos del domicilio: la misma que el equipo mandaba a mano.
  * El teléfono se deja con el del WhatsApp; si el cliente da otro, se usa ese.
  */
-function pedirDatosEnvio(context: BotContext, cart: CartItem[], previos: DatosEnvio = {}): BotResponse {
-  const datos: DatosEnvio = { ...previos };
+async function pedirDatosEnvio(context: BotContext, cart: CartItem[], previos: DatosEnvio = {}): Promise<BotResponse> {
+  // Lo que ya dio en esta conversación no se vuelve a pedir
+  const datos: DatosEnvio = { ...datosEnvioGuardados(context), ...soloConValor(previos) };
   const telefono = telefonoDeWhatsApp(context.cliente.telefono);
   if (!datos.telefono && telefono) datos.telefono = telefono;
+  if (Object.keys(datos).some((k) => k !== 'telefono')) {
+    if (!camposFaltantes(datos).length) {
+      // Ya están todos: directo al resumen para confirmar (ahí puede corregir un dato)
+      const r = await completarDatosEnvio(datos, pasoDeEntrega(context, cart));
+      return { ...r, texto: `📦 ¡Perfecto! Ya tengo tus datos de envío 🙌\n\n${r.texto}` };
+    }
+    return {
+      texto: `📦 ¡Perfecto! Ya tengo parte de tus datos 🙌 ${textoFaltantes(datos)}\n\n🚚 Hacemos domicilio en: ${COBERTURA_ENVIOS.join(', ')}. Llega en ${TIEMPO_ENTREGA}.`,
+      metadata: { awaiting: 'datos_envio', pending_cart: cart, pending_datos_envio: datos },
+    };
+  }
   return {
     texto:
       `📦 ¡Perfecto! Para enviarte el pedido, por favor indícame estos datos 🥃\n\n` +
@@ -1031,6 +1106,15 @@ function pedirDatosEnvio(context: BotContext, cart: CartItem[], previos: DatosEn
       `_Puedes copiar este mensaje y llenarlo._\n` +
       `🚚 Hacemos domicilio en: ${COBERTURA_ENVIOS.join(', ')}. Llega en ${TIEMPO_ENTREGA}.`,
     metadata: { awaiting: 'datos_envio', pending_cart: cart, pending_datos_envio: datos },
+  };
+}
+
+/** Paso mínimo para completarDatosEnvio cuando se llega desde el carrito (no desde datos_envio). */
+function pasoDeEntrega(context: BotContext, cart: CartItem[]): PasoBot {
+  return {
+    texto: '', textoLower: '', awaiting: 'datos_envio', context, ultimoBot: undefined,
+    pendingProductId: '', pendingVariantId: null, pendingQueue: [], pendingCantidad: 1, pendingDireccion: '',
+    pendingCart: cart, pendingTotal: 0, pendingSubtotal: 0, pendingCostoEnvio: 0,
   };
 }
 
@@ -1165,7 +1249,13 @@ async function flujoDatosEnvio(e: PasoBot): Promise<BotResponse | null> {
       if ((r as any).accion === 'transferir_a_asesor') return r;
       const ajuste = await aplicarAjusteCarrito(r, pendingCart, context);
       if (ajuste) return ajuste;
-      if (!r.accion && !r.metadata?.awaiting) return { texto: `${r.texto}\n\n${recordatorio}`, metadata: metaDatos };
+      // "Para pagar", "envíame el link", "ya te los envié": Sofi lo lee como
+      // cerrar la compra, pero YA estamos cerrándola. Antes eso sacaba al cliente
+      // de este paso, se perdían sus datos y le llegaba la plantilla en blanco (16 dic).
+      if (r.accion === 'iniciar_checkout' || (!r.accion && !r.metadata?.awaiting)) {
+        if (!camposFaltantes(previos).length && !pideMunicipio) return await completarDatosEnvio(previos, e);
+        return { texto: `${r.texto}\n\n${recordatorio}`, metadata: metaDatos };
+      }
       return r;
     }
     return { texto: recordatorio, metadata: metaDatos };
@@ -2086,14 +2176,14 @@ async function iniciarEntrega(context: BotContext, cart: CartItem[]): Promise<Bo
  * El cliente pidió recoger o pagar en tienda y por ahora no se puede: se le
  * explica con claridad y se sigue con el domicilio, conservando sus datos.
  */
-function avisoSoloDomicilio(context: BotContext, cart: CartItem[], previos: DatosEnvio = {}): BotResponse {
+async function avisoSoloDomicilio(context: BotContext, cart: CartItem[], previos: DatosEnvio = {}): Promise<BotResponse> {
   const aviso =
     `Por ahora los pedidos que hacemos por este chat se entregan *solo a domicilio* 🛵: ${COSTO_ENVIO === 0 ? 'el envío es *gratis*, ' : ''}llega en ${TIEMPO_ENTREGA} y lo pagas en línea de forma segura. No tenemos recogida ni pago en tienda para estos pedidos.`;
   const yaDio = camposFaltantes(previos).length < CAMPOS_PEDIDOS.length && Object.keys(previos).some((k) => k !== 'telefono' && (previos as any)[k]);
   if (yaDio) {
     return { texto: `${aviso}\n\n${textoFaltantes(previos)}`, metadata: { awaiting: 'datos_envio', pending_cart: cart, pending_datos_envio: previos } };
   }
-  const datos = pedirDatosEnvio(context, cart, previos);
+  const datos = await pedirDatosEnvio(context, cart, previos);
   return { ...datos, texto: `${aviso}\n\n${datos.texto.replace('📦 ¡Perfecto! Para enviarte', '📦 Para enviarte')}` };
 }
 

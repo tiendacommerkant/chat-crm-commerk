@@ -165,8 +165,22 @@ export function esNegacion(t: string) {
   return /^(no|nope|cancel|cancelar|no gracias|dejalo|d[eé]jalo)$/i.test(t.trim());
 }
 
-export function esCancelacion(t: string): boolean {
+/**
+ * En Colombia "cancelar" también es PAGAR: "ya cancelé", "lo cancelo por PSE",
+ * "¿cómo cancelo el valor?". 16 dic: una clienta escribió "Cancelo mi pedido de
+ * tres botellas" al mandar el comprobante y se leyó como anulación.
+ */
+export function cancelarEsPagar(t: string): boolean {
   const s = t.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  if (!/\bcancel/.test(s)) return false;
+  return /\bcancel(e|ado|ada|ados|adas)\b/.test(s) ||
+    /\b(pse|nequi|daviplata|tarjeta|transferencia|efectivo|bancolombia|wompi|link|pago|pagar|valor|total|plata|comprobante)\b/.test(s);
+}
+
+export function esCancelacion(t: string): boolean {
+  let s = t.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  // "Cancelar" en el sentido de pagar no anula nada (sí cuentan "anular", "no lo quiero"…)
+  if (cancelarEsPagar(s)) s = s.replace(/\bcancel\w*/g, ' ');
   return /(cancel(a|ar|o|emos)?|anul(a|ar|o)|no\s+(lo\s+|los\s+|me\s+)?quiero|ya\s+no\s+(lo\s+)?quiero|quita(me|lo|los|r)?|saca(me|lo|los|r)?|borra(lo|los|r|me)?|elimina(lo|los|r)?|olvida(lo|r)?|mejor\s+no|dejalo\s+asi|empezar\s+de\s+(nuevo|cero)|reinicia(r)?|vaciar?\s+(el\s+)?carrito|me\s+arrepent(i|im)|me\s+arrepiento|cambie\s+de\s+(opinion|idea|parecer)|ya\s+no\s+lo\s+llevo|dev(u|o)elve)/i.test(s);
 }
 

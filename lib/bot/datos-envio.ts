@@ -84,13 +84,18 @@ function limpiarValor(v: string): string {
 export function siNo(v: string): 'SI' | 'NO' | null {
   const p = plano(v).replace(/[¡!.,]/g, '').trim();
   if (/^no se\b/.test(p)) return null; // "no sé todavía" es una duda, no un no
-  if (/^(no|nop|nope|ninguna|no requiero|no necesito|no gracias)\b/.test(p)) return 'NO';
+  // "Factura normal" / "la normal" / "sin factura" (16 dic): la quiere en papel, no electrónica
+  if (/^(no|nop|nope|ninguna|no requiero|no necesito|no gracias|normal|la normal|sencilla|fisica|sin factura|solo la normal)\b/.test(p)) return 'NO';
   if (/^(si+|claro|por favor|porfa|obvio|dale|yes|la requiero|requiero|la necesito|necesito|quiero)\b/.test(p)) return 'SI';
   return null;
 }
 
-// Palabras de una pregunta o un comentario, no de un nombre ni de un barrio
-const NO_ES_DATO = /\b(cuanto|que|como|donde|cuando|vale|cuesta|demora|tarda|envio|envian|precio|quiero|necesito|tienen|hay|puedo|pago|pagar|link|gracias|domicilio|pedido|favor|ayuda|asesor)\b/;
+// Palabras de una pregunta o un comentario, no de un nombre ni de un barrio.
+// 16 dic: "Sería solo el ron oscuro" quedó como nombre y "Ya los envié" como
+// barrio; también son comentarios los cambios del carrito y "ya te los mandé".
+const NO_ES_DATO = /\b(cuanto|que|como|donde|cuando|vale|cuesta|demora|tarda|envio|envian|precio|quiero|necesito|tienen|hay|puedo|pago|pagar|link|gracias|domicilio|pedido|favor|ayuda|asesor|solo|seria|entonces|ron|aguardiente|botellas?|unidad(es)?|kit|set|estuche|licorera|carrito|quita|quitar|dejame|mejor|tambien|ya|envie|mande|escribi|arriba|anterior|mismos?|esos|esas|estos|estas|pse|nequi|tarjeta|comprobante|factura)\b/;
+// Empieza como una vía ("Av Guayabal"): no es un nombre
+const EMPIEZA_VIA = /^(av|avenida|avda|calle|cll?|carrera|cra|kra?|cr|diagonal|diag|dg|transversal|transv|tv|circular)\b/;
 
 function soloLetras(v: string): boolean {
   return /^[\p{L}][\p{L}\s'.-]{1,59}$/u.test(v) && v.split(/\s+/).length <= 6 && !NO_ES_DATO.test(plano(v));
@@ -233,23 +238,42 @@ export function extraerDatosEnvio(
     }
     if (/\d/.test(seg) && COMPLEMENTO.test(p)) { complemento = `${complemento} ${limpiarValor(seg)}`.trim(); continue; }
     const numero = seg.match(/\d[\d.\s-]{3,}\d/);
-    if (numero && seg.replace(numero[0], '').replace(/[^\p{L}]/gu, '').length <= 12) {
+    if (numero) {
       const digitos = numero[0].replace(/\D/g, '');
       // Un celular (3xx, 10 dígitos) nunca es una cédula: las de 10 dígitos empiezan por 1.
       // Si da otro número de contacto, reemplaza el del WhatsApp.
       const tel = telefonoDe(digitos);
       const cc = cedulaDe(numero[0]);
-      if (tel) d.telefono = tel;
-      else if (cc) d.cedula = cc;
-      continue;
+      const resto = sinPresentacion(limpiarValor(seg.replace(numero[0], ' ')));
+      const corto = resto.replace(/[^\p{L}]/gu, '').length <= 12;
+      // "Alexis Carvajal 98603464" (16 dic): nombre y cédula en la misma línea
+      const nombreYNumero = !corto && !!(tel || cc) && soloLetras(resto) && !RELLENO.test(plano(resto));
+      if (corto || nombreYNumero) {
+        if (tel) d.telefono = tel;
+        else if (cc) d.cedula = cc;
+        if (nombreYNumero && !d.nombre && !EMPIEZA_VIA.test(plano(resto))) d.nombre = resto;
+        continue;
+      }
     }
     // Sin etiqueta, solo una respuesta corta de sí o no ("no", "sí por favor") es la factura
-    if (!d.factura && /^(si+|no|claro|obvio|dale)( (gracias|senor|senora|por favor|porfa|la necesito|la requiero|requiero|necesito|quiero)( factura)?)?$/.test(p.replace(/[¡!.,]/g, '').trim())) {
+    const corta = p.replace(/[¡!.,]/g, '').trim();
+    if (!d.factura && /^(si+|no|claro|obvio|dale)( (gracias|senor|senora|por favor|porfa|la necesito|la requiero|requiero|necesito|quiero)( factura( electronica)?)?)?$/.test(corta)) {
       d.factura = siNo(seg)!;
+      continue;
+    }
+    // "No necesito factura electrónica", "sin factura", "la normal"
+    if (!d.factura && /^(sin factura( electronica)?|no (la )?(necesito|requiero|quiero) (la )?factura( electronica)?|la normal|normal)$/.test(corta)) {
+      d.factura = 'NO';
       continue;
     }
     if (RELLENO.test(p) && seg.split(/\s+/).length <= 4) continue;
     const letras = sinPresentacion(limpiarValor(seg));
+    // "Av Guayabal" después de la dirección es el barrio, nunca el nombre
+    if (soloLetras(letras) && EMPIEZA_VIA.test(plano(letras))) {
+      if (!d.barrio && (d.direccion || vistaDireccion)) { d.barrio = letras; continue; }
+      sueltos.push(seg);
+      continue;
+    }
     if (soloLetras(letras)) {
       if (!d.municipio && esNombreDeMunicipio(letras, cobertura)) { d.municipio = letras; continue; }
       if (!d.nombre && !vistaDireccion) { d.nombre = letras; continue; }

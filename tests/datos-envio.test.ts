@@ -111,6 +111,41 @@ describe('Lo que falta, en otro mensaje', () => {
   });
 });
 
+// Chats reales del 16 dic (carrusel de Navidad): el cliente manda un dato por mensaje
+describe('Un dato por mensaje, como llegaron el 16 dic', () => {
+  it('nombre y cédula en la misma línea', () => {
+    const { datos } = leer('Aexis carvajal 98603464', { telefono: '3154402491' });
+    expect(datos).toMatchObject({ nombre: 'Aexis carvajal', cedula: '98603464', telefono: '3154402491' });
+  });
+
+  it('la conversación completa de Alexis junta todos los datos', () => {
+    let d: any = { telefono: '3154402491' };
+    for (const m of ['Aexis carvajal 98603464', 'Alcaqui999@gmail.com', 'Cr 52#9sur_46', 'Av Guayabal', 'Factura normal']) d = leer(m, d).datos;
+    expect(d).toMatchObject({ nombre: 'Aexis carvajal', cedula: '98603464', correo: 'alcaqui999@gmail.com', barrio: 'Av Guayabal', factura: 'NO' });
+    expect(d.direccion).toMatch(/^Cr 52#9sur/);
+    expect(camposFaltantes(d)).toEqual([]);
+  });
+
+  it('"Av Guayabal" después de la dirección es el barrio, no el nombre', () => {
+    const { datos } = leer('Av Guayabal', { direccion: 'Cr 52#9sur46' });
+    expect(datos.barrio).toBe('Av Guayabal');
+    expect(datos.nombre).toBeUndefined();
+  });
+
+  it.each(['Factura normal', 'No necesito factura electrónica', 'sin factura', 'la normal'])('"%s" = sin factura electrónica', (t) => {
+    expect(leer(t, { nombre: 'Ana Gil', cedula: '43567890' }).datos.factura).toBe('NO');
+  });
+
+  it.each(['Sería solo el ron oscuro', 'Entonces solo el ron oscuro', 'Ya los envie', 'ya te los mandé arriba'])('"%s" es un comentario, no un nombre ni un barrio', (t) => {
+    expect(leer(t, { telefono: '3113130055' }).nuevos).toEqual([]);
+  });
+
+  it('un nombre o un barrio de verdad se siguen leyendo', () => {
+    expect(leer('Gloria Hernández').datos.nombre).toBe('Gloria Hernández');
+    expect(leer('Belén', { nombre: 'Gloria Hernández', direccion: 'Cll 72 # 64c-24' }).datos.barrio).toBe('Belén');
+  });
+});
+
 describe('Ayudas', () => {
   it('sí/no', () => {
     expect(siNo('SI')).toBe('SI');

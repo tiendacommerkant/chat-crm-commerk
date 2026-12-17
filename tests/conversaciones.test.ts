@@ -25,6 +25,7 @@ vi.mock('@/lib/whatsapp', async (original) => ({
 vi.mock('@/lib/whatsapp-templates', () => ({ enviarLeadMayorista: vi.fn(async () => true) }));
 
 import { procesarMensajeBot } from '@/lib/bot-logic';
+import { esCancelacion, cancelarEsPagar } from '@/lib/bot/intenciones';
 import { contexto, bot, cliente, producto } from './apoyo/simulador';
 import type { BotResponse } from '@/types';
 
@@ -438,6 +439,68 @@ describe('Ventas empresariales', () => {
   });
 });
 
+// 16 dic (carrusel de Navidad): Sofi contestaba o ajustaba el carrito en medio de
+// los datos, el paso se perdía y al cliente le llegaba la plantilla en blanco otra vez
+describe('Los datos del domicilio no se pierden', () => {
+  it('"Para pagar" en medio de los datos: sigue pidiendo solo lo que falta, sin la plantilla en blanco', async () => {
+    sim.sofi.mockResolvedValue({ texto: '¡Listo! Cerramos tu pedido 🥃', accion: 'iniciar_checkout', metadata: { awaiting: '', pending_cart: carritoCarta() } });
+    const { ultima } = await conversar(['Para pagar'], { historial: esperandoDatos({ nombre: 'Alexis Carvajal', cedula: '98603464', telefono: '3154402491' }) });
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.metadata?.pending_datos_envio).toMatchObject({ nombre: 'Alexis Carvajal', cedula: '98603464' });
+    expect(ultima.texto).toMatch(/me faltan estos datos/);
+    expect(ultima.texto).not.toMatch(/Nombre:/);
+  });
+
+  it('con todos los datos, "envíame el link" lleva al resumen para confirmar', async () => {
+    sim.sofi.mockResolvedValue({ texto: '¡Claro!', accion: 'iniciar_checkout', metadata: { awaiting: '', pending_cart: carritoCarta() } });
+    const completos = { nombre: 'Gloria Hernández', cedula: '43907090', correo: 'gloria@gmail.com', telefono: '3113130055', direccion: 'Calle 10 # 40-20', barrio: 'El Poblado', factura: 'NO', municipio: 'Medellín' };
+    const { ultima } = await conversar(['Enviame el link'], { historial: esperandoDatos(completos) });
+    expect(ultima.metadata?.awaiting).toBe('confirmacion');
+    expect(ultima.texto).toMatch(/RESUMEN DE TU PEDIDO/);
+  });
+
+  it('después de ajustar el carrito, al cerrar no vuelve a pedir lo que ya dio', async () => {
+    const datos = { nombre: 'Gloria Hernández', cedula: '43907090', correo: 'gloria@gmail.com', telefono: '3113130055', direccion: 'Calle 10 # 40-20', barrio: 'El Poblado' };
+    // Sofi quita un producto del carrito mientras el cliente daba los datos
+    sim.sofi.mockResolvedValueOnce({ texto: 'Te dejo solo el ron', accion: 'ajustar_carrito', metadata: { awaiting: '', pending_cart: carritoCarta(), ajuste_carrito: { shopify_id: 'otro', cantidad: 0 } } });
+    const carritoDos = [...carritoCarta(), { shopify_id: 'otro', titulo: 'Set de copas', precio: 98700, cantidad: 1 }];
+    const { respuestas, ultima } = await conversar(['Me envías el link para pagar', 'no, eso es todo'], {
+      historial: [bot('Para enviarte el pedido…', { awaiting: 'datos_envio', pending_cart: carritoDos, pending_datos_envio: datos })],
+    });
+    expect(respuestas[0].metadata?.awaiting).toBe('carrito');
+    expect(respuestas[0].metadata?.datos_envio_guardados).toMatchObject({ nombre: 'Gloria Hernández', cedula: '43907090' });
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.texto).toMatch(/Ya tengo parte de tus datos/);
+    expect(ultima.texto).toMatch(/Factura electrónica/);
+    expect(ultima.texto).not.toMatch(/Nombre:/);
+    expect(ultima.metadata?.pending_datos_envio).toMatchObject({ nombre: 'Gloria Hernández', direccion: 'Calle 10 # 40-20' });
+  });
+
+  it('una dirección fuera de la zona no vuelve con los datos guardados', async () => {
+    const { ultima } = await conversar(['Calle 5 # 3-20, Guarne'], { historial: esperandoDatos({ nombre: 'Ana Gil', telefono: '3001234567' }) });
+    expect(ultima.metadata?.pending_datos_envio?.direccion).toBeUndefined();
+    expect(ultima.metadata?.datos_envio_guardados?.direccion).toBeUndefined();
+  });
+
+  // Como la Sofi real, la simulada devuelve el carrito que recibió
+  const sofiConCarrito = () => sim.sofi.mockImplementation(async (_t: string, _c: any, cart: any[]) => ({ texto: '¡Claro!', metadata: { awaiting: '', pending_cart: cart } }));
+
+  it('"Pedir a Sofi: …" de una difusión no mezcla un carrito de otro día', async () => {
+    sofiConCarrito();
+    const viejo = { datos: { awaiting: 'carrito', pending_cart: [{ shopify_id: decantador.shopify_id, titulo: decantador.titulo, precio: decantador.precio, cantidad: 1 }] }, updated_at: new Date(Date.now() - 30 * 3_600_000).toISOString() };
+    const r = await procesarMensajeBot('Pedir a Sofi: Ron Viejo de Caldas Carta de Oro 750', { ...contexto(), estado: viejo });
+    expect((r.metadata?.pending_cart || []).some((i: any) => i.shopify_id === decantador.shopify_id)).toBe(false);
+    expect(r.texto).not.toMatch(/Precios actualizados/);
+  });
+
+  it('un carrito de hace un rato sí se conserva', async () => {
+    sofiConCarrito();
+    const reciente = { datos: { awaiting: 'carrito', pending_cart: [{ shopify_id: decantador.shopify_id, titulo: decantador.titulo, precio: decantador.precio, cantidad: 1 }] }, updated_at: new Date(Date.now() - 60_000).toISOString() };
+    const r = await procesarMensajeBot('Pedir a Sofi: Ron Viejo de Caldas Carta de Oro 750', { ...contexto(), estado: reciente });
+    expect((r.metadata?.pending_cart || []).some((i: any) => i.shopify_id === decantador.shopify_id)).toBe(true);
+  });
+});
+
 describe('Estado guardado de la conversación', () => {
   const carrito = [{ shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 }];
   const estadoLink = { datos: { awaiting: 'link_enviado', pending_cart: carrito }, updated_at: new Date(Date.now() - 60_000).toISOString() };
@@ -472,5 +535,29 @@ describe('Estado guardado de la conversación', () => {
     const viejo = { datos: { awaiting: 'cantidad', pending_product_id: cartaDeOro.shopify_id }, updated_at: new Date(Date.now() - 8 * 3_600_000).toISOString() };
     await procesarMensajeBot('hola', { ...contexto(), estado: viejo });
     expect(sim.sofi).toHaveBeenCalled();
+  });
+});
+
+// En Colombia "cancelar" también es pagar (16 dic: "Cancelo mi pedido de tres botellas" con el comprobante)
+describe('"Cancelar" en el sentido de pagar', () => {
+  it.each(['lo cancelo por PSE', 'ya cancelé', 'cancelo con nequi', '¿cómo cancelo el valor?', 'cancelar el pedido con tarjeta'])('"%s" no anula nada', (t) => {
+    expect(cancelarEsPagar(t)).toBe(true);
+    expect(esCancelacion(t)).toBe(false);
+  });
+
+  it.each(['cancelar', 'cancela el pedido', 'quiero cancelar todo', 'anúlalo, ya cancelé con otro lado no'])('"%s" sí es cancelar', (t) => {
+    expect(esCancelacion(t)).toBe(true);
+  });
+
+  it('dando los datos, "lo cancelo por PSE" no borra el pedido', async () => {
+    const { ultima } = await conversar(['lo cancelo por PSE'], { historial: esperandoDatos({ nombre: 'Ana Gil', telefono: '3001234567' }) });
+    expect(ultima.texto).not.toMatch(/cancelé tu pedido/);
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
+    expect(ultima.metadata?.pending_cart).toHaveLength(1);
+  });
+
+  it('"cancelar el pedido con tarjeta" fuera de un paso tampoco lo borra', async () => {
+    const { ultima } = await conversar(['cancelar el pedido con tarjeta'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: carritoCarta() })] });
+    expect(ultima.texto).not.toMatch(/Pedido cancelado/);
   });
 });
