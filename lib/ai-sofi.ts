@@ -138,7 +138,9 @@ export async function procesarMensajeSofi(
   const catalogoTexto =
     `DISPONIBLES:\n` +
     disponibles.map((p) => `• [ID:${p.shopify_id}] ${asignarEmojiProducto(p.titulo)} ${p.titulo}${p.metadata?.incluye ? ` (${p.metadata.incluye})` : ''}${esSoloOnline(p.shopify_id) ? ' · SOLO ONLINE' : ''} | ${precioCatalogo(p)}${descCorta(p)}`).join('\n') +
-    (agotados.length ? `\n\nAGOTADOS:\n` + agotados.map((p) => `• ${p.titulo}`).join('\n') : '');
+    // Con lo que trae ("Incluye vaso…"): así Sofi sabe que el estuche agotado
+    // no es la botella sola que sigue disponible
+    (agotados.length ? `\n\nAGOTADOS:\n` + agotados.map((p) => `• ${p.titulo}${p.metadata?.incluye ? ` (${p.metadata.incluye})` : ''}`).join('\n') : '');
 
   const carritoResumen = pendingCart.length > 0
     ? pendingCart.map((i) => `${i.titulo} ×${i.cantidad}`).join(', ') +

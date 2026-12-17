@@ -19,7 +19,7 @@
 
 import type { BotContext, BotResponse, Producto } from '@/types';
 import { obtenerProductosCache, actualizarCliente, supabaseAdmin, obtenerPedidosClienteShopify } from './supabase';
-import { formatearPrecioCOP, asignarEmojiProducto, obtenerPedidoShopifyPorId, obtenerPedidoShopifyPorNumero, buscarPedidosShopifyPorCliente } from './shopify';
+import { formatearPrecioCOP, asignarEmojiProducto, obtenerPedidoShopifyPorId, obtenerPedidoShopifyPorNumero, buscarPedidosShopifyPorCliente, stockEnVivo } from './shopify';
 import { procesarMensajeSofi } from './ai-sofi';
 import { asegurarPreguntaCantidad, quitarUltimaPregunta } from './sofi-texto';
 import {
@@ -1283,6 +1283,9 @@ async function flujoConfirmacion(e: PasoBot): Promise<BotResponse | null> {
     // tienda mientras tanto)
     const limite = await excedeLimiteDiario(context, cart);
     if (limite) return limite;
+    // Y del stock: otro cliente pudo llevarse lo último mientras daba sus datos
+    const sinStock = await faltaStock(context, cart);
+    if (sinStock) return sinStock;
 
     // ✅ Generar link directo en el chat — el cliente elige método de pago en Wompi
     return {
@@ -2169,7 +2172,54 @@ async function excedeLimiteDiario(context: BotContext, cart: CartItem[]): Promis
 async function iniciarEntrega(context: BotContext, cart: CartItem[]): Promise<BotResponse> {
   const limite = await excedeLimiteDiario(context, cart);
   if (limite) return limite;
+  const sinStock = await faltaStock(context, cart);
+  if (sinStock) return sinStock;
   return recogerEnTiendaActivo() ? preguntarTipoEntrega(cart) : pedirDatosEnvio(context, cart);
+}
+
+const conY = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}` : xs[0] || '');
+
+/**
+ * Stock EN VIVO antes de pedir los datos y antes del link de pago. 17 dic
+ * 2026: del Estuche Oscuro quedaban las 2 últimas unidades (no llegan más) y
+ * había 6 carritos abiertos con 8; el link se armaba con el carrito guardado
+ * y, ya pagado, el pedido se crea aunque no haya stock (el cliente pagó): se
+ * vendían estuches que no existen. Lo agotado sale del carrito y lo que no
+ * alcanza baja a lo que queda. Si Shopify no responde, la venta sigue.
+ */
+async function faltaStock(context: BotContext, cart: CartItem[]): Promise<BotResponse | null> {
+  if (!cart.length) return null;
+  let stock: Map<string, number> | null = null;
+  try {
+    stock = await stockEnVivo(cart.map((i) => i.shopify_id));
+  } catch {
+    stock = null;
+  }
+  if (!stock) return null;
+
+  const agotados: string[] = [];
+  const bajados: string[] = [];
+  const nuevo: CartItem[] = [];
+  for (const item of cart) {
+    const quedan = stock.get(item.variant_id ? `${item.shopify_id}:${item.variant_id}` : item.shopify_id);
+    if (quedan === undefined || quedan >= item.cantidad) { nuevo.push(item); continue; }
+    if (quedan <= 0) { agotados.push(`*${item.titulo}*`); continue; }
+    bajados.push(`De *${item.titulo}* solo nos ${quedan === 1 ? 'queda *1*' : `quedan *${quedan}*`}, así que te dejé ${quedan}.`);
+    nuevo.push({ ...item, cantidad: quedan });
+  }
+  if (!agotados.length && !bajados.length) return null;
+
+  const varios = agotados.length > 1;
+  const aviso = agotados.length ? `😔 Qué pena contigo: ${conY(agotados)} se nos ${varios ? 'agotaron' : 'agotó'} y ya no nos quedan unidades.` : '';
+  if (!nuevo.length) {
+    return {
+      texto: `${aviso}\n\n¿Te ayudo a escoger otro regalo parecido? 🎁 Cuéntame para quién es o cuánto quieres invertir y te recomiendo algo que sí tengamos.`,
+      metadata: { awaiting: '', pending_cart: [] },
+    };
+  }
+  const r = respuestaCarrito(nuevo, context);
+  const avisos = [aviso && `${aviso} ${varios ? 'Los quité' : 'Lo quité'} de tu pedido.`, ...bajados].filter(Boolean).join('\n');
+  return { ...r, texto: `${avisos}\n\n${r.texto}` };
 }
 
 /**

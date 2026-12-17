@@ -1,6 +1,6 @@
 // Conversaciones completas con el bot, mensaje por mensaje, como en WhatsApp.
 // La base de datos, Sofi (IA) y WhatsApp están simulados: nada sale a la red.
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const sim = vi.hoisted(() => ({
   registro: [] as Array<{ tabla: string; op: string; args: any[] }>,
@@ -498,6 +498,78 @@ describe('Los datos del domicilio no se pierden', () => {
     const reciente = { datos: { awaiting: 'carrito', pending_cart: [{ shopify_id: decantador.shopify_id, titulo: decantador.titulo, precio: decantador.precio, cantidad: 1 }] }, updated_at: new Date(Date.now() - 60_000).toISOString() };
     const r = await procesarMensajeBot('Pedir a Sofi: Ron Viejo de Caldas Carta de Oro 750', { ...contexto(), estado: reciente });
     expect((r.metadata?.pending_cart || []).some((i: any) => i.shopify_id === decantador.shopify_id)).toBe(true);
+  });
+});
+
+// 17 dic: del Estuche Oscuro quedaban las 2 últimas unidades y había 6 carritos
+// abiertos con 8. El link se armaba sin mirar el stock y, ya pagado, el pedido
+// se crea igual: se vendían estuches que no existen.
+describe('Stock en vivo antes de cobrar', () => {
+  const llamadasStock: string[] = [];
+  const conStock = (stock: Record<string, number>) => {
+    vi.stubEnv('SHOPIFY_STORE', 'tienda-prueba');
+    vi.stubEnv('SHOPIFY_ACCESS_TOKEN', 'token-prueba');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (!String(url).includes('/products.json?ids=')) return new Response('{}');
+      llamadasStock.push(String(url));
+      const products = Object.entries(stock).map(([id, n]) => ({ id: Number(id), variants: [{ id: 1, inventory_quantity: n, inventory_management: 'shopify', inventory_policy: 'deny' }] }));
+      return new Response(JSON.stringify({ products }));
+    }));
+  };
+  const item = (p: any, cantidad = 1) => ({ shopify_id: p.shopify_id, titulo: p.titulo, precio: p.precio, cantidad });
+  const completos = { nombre: 'Gloria Hernández', cedula: '43907090', correo: 'gloria@gmail.com', telefono: '3113130055', direccion: 'Calle 10 # 40-20', barrio: 'El Poblado', factura: 'NO', municipio: 'Medellín' };
+
+  beforeEach(() => { llamadasStock.length = 0; });
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+  it('agotado al cerrar el carrito: avisa, lo quita y no pide datos', async () => {
+    conStock({ [cartaDeOro.shopify_id]: 0 });
+    const { ultima } = await conversar(['no, eso es todo'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: [item(cartaDeOro, 2)] })] });
+    expect(ultima.texto).toMatch(/se nos agotó y ya no nos quedan unidades/);
+    expect(ultima.texto).toMatch(/otro regalo parecido/);
+    expect(ultima.metadata?.awaiting).toBe('');
+    expect(ultima.metadata?.pending_cart).toEqual([]);
+  });
+
+  it('se agotó mientras daba los datos: el "sí" del resumen ya no genera link', async () => {
+    conStock({ [cartaDeOro.shopify_id]: 0 });
+    sim.sofi.mockResolvedValue({ texto: '¡Claro!', accion: 'iniciar_checkout', metadata: { awaiting: '', pending_cart: carritoCarta() } });
+    const { respuestas, ultima } = await conversar(['Enviame el link', 'sí'], { historial: esperandoDatos(completos) });
+    expect(respuestas[0].metadata?.awaiting).toBe('confirmacion');
+    expect(ultima.accion).not.toBe('generar_link_pago');
+    expect(ultima.texto).toMatch(/se nos agotó/);
+    expect(ultima.metadata?.pending_cart).toEqual([]);
+  });
+
+  it('con otro producto en el carrito: quita solo el agotado y sigue con el resto', async () => {
+    conStock({ [cartaDeOro.shopify_id]: 0, [decantador.shopify_id]: 5 });
+    const { ultima } = await conversar(['no, eso es todo'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: [item(cartaDeOro), item(decantador)] })] });
+    expect(ultima.texto).toMatch(/Lo quité de tu pedido/);
+    expect(ultima.metadata?.awaiting).toBe('carrito');
+    expect(ultima.metadata?.pending_cart).toEqual([item(decantador)]);
+  });
+
+  it('pide más de lo que queda: baja a lo que hay', async () => {
+    conStock({ [cartaDeOro.shopify_id]: 1 });
+    const { ultima } = await conversar(['no, eso es todo'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: [item(cartaDeOro, 3)] })] });
+    expect(ultima.texto).toMatch(/solo nos queda \*1\*/);
+    expect(ultima.metadata?.pending_cart).toEqual([item(cartaDeOro, 1)]);
+  });
+
+  it('con stock: sigue igual hasta el link', async () => {
+    conStock({ [cartaDeOro.shopify_id]: 2 });
+    sim.sofi.mockResolvedValue({ texto: '¡Claro!', accion: 'iniciar_checkout', metadata: { awaiting: '', pending_cart: carritoCarta() } });
+    const { ultima } = await conversar(['Enviame el link', 'sí'], { historial: esperandoDatos(completos) });
+    expect(ultima.accion).toBe('generar_link_pago');
+    expect(llamadasStock.length).toBeGreaterThan(0);
+  });
+
+  it('si Shopify no responde, la venta no se frena', async () => {
+    vi.stubEnv('SHOPIFY_STORE', 'tienda-prueba');
+    vi.stubEnv('SHOPIFY_ACCESS_TOKEN', 'token-prueba');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('timeout')));
+    const { ultima } = await conversar(['no, eso es todo'], { historial: [bot('¿Algo más?', { awaiting: 'carrito', pending_cart: [item(cartaDeOro)] })] });
+    expect(ultima.metadata?.awaiting).toBe('datos_envio');
   });
 });
 

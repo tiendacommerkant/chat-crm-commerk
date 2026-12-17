@@ -123,6 +123,39 @@ export async function verificarInventarioShopify(
 }
 
 /**
+ * Unidades que se pueden vender YA de cada producto, leídas en vivo en Shopify
+ * (la caché de Sofi depende de los avisos y puede ir atrás). Llave "producto"
+ * = su primera variante; "producto:variante" = esa variante; 9999 = sin
+ * límite. null si Shopify no responde: en ese caso no se frena la venta.
+ */
+export async function stockEnVivo(productIds: string[]): Promise<Map<string, number> | null> {
+  const tienda = process.env.SHOPIFY_STORE;
+  const token = process.env.SHOPIFY_ACCESS_TOKEN;
+  const ids = Array.from(new Set(productIds.filter(Boolean)));
+  if (!tienda || !token || !ids.length) return null;
+  try {
+    const r = await fetch(
+      `https://${tienda}.myshopify.com/admin/api/${SHOPIFY_API_VERSION}/products.json?ids=${ids.join(',')}&fields=id,variants&limit=250`,
+      { headers: { 'X-Shopify-Access-Token': token }, cache: 'no-store', signal: AbortSignal.timeout(6000) }
+    );
+    if (!r.ok) return null;
+    const { products } = await r.json();
+    const stock = new Map<string, number>();
+    for (const p of products || []) {
+      (p.variants || []).forEach((v: ShopifyProduct['variants'][number], i: number) => {
+        const n = inventarioVariante(v);
+        if (i === 0) stock.set(String(p.id), n);
+        stock.set(`${p.id}:${v.id}`, n);
+      });
+    }
+    return stock;
+  } catch (error) {
+    console.error('Error leyendo stock en vivo:', error);
+    return null;
+  }
+}
+
+/**
  * Buscar productos por título o keywords
  */
 export async function buscarProductosShopify(query: string): Promise<ShopifyProduct[]> {
