@@ -501,6 +501,12 @@ export async function crearPedidoShopify(params: {
   }
 }
 
+/** Shopify rechazó el pedido porque el celular ya es de otro cliente. */
+export function telefonoRepetido(errores: unknown): boolean {
+  // {"customer.phone_number":["has already been taken"]}
+  return /phone[^\]]*already been taken/i.test(JSON.stringify(errores ?? ''));
+}
+
 /**
  * Crear UN pedido en Shopify con MÚLTIPLES productos (carrito multi-ítem)
  */
@@ -599,16 +605,30 @@ export async function crearPedidoShopifyMultiItem(params: {
       },
     };
 
-    const response = await fetch(`${SHOPIFY_API_URL}/orders.json`, {
+    const enviar = (payload: typeof orderPayload) => fetch(`${SHOPIFY_API_URL}/orders.json`, {
       method: 'POST',
       headers: {
         'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(orderPayload),
+      body: JSON.stringify(payload),
     });
 
-    const data = await response.json();
+    let response = await enviar(orderPayload);
+    let data = await response.json();
+
+    // 13 y 14 dic: el celular del WhatsApp ya era de otro cliente de Shopify
+    // (creado en un checkout de la web con otro correo) y Shopify rechazó el
+    // pedido YA PAGADO: "customer.phone_number has already been taken". Se
+    // reintenta sin el celular en la ficha del cliente: el pedido queda a
+    // nombre de quien compró y el teléfono de contacto va en la dirección de
+    // envío (de ahí lo leen el despacho y el aviso de envío).
+    if (!response.ok && telefonoRepetido(data.errors)) {
+      console.warn('[Shopify] Celular ya usado por otro cliente; se reintenta sin él en la ficha:', params.referenciaPago);
+      const { phone: _sinTelefono, ...clienteSinTelefono } = orderPayload.order.customer;
+      response = await enviar({ order: { ...orderPayload.order, customer: clienteSinTelefono as typeof orderPayload.order.customer } });
+      data = await response.json();
+    }
 
     if (!response.ok) {
       const errMsg = data.errors ? JSON.stringify(data.errors) : `HTTP ${response.status}`;

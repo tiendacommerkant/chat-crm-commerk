@@ -93,7 +93,7 @@ export function siNo(v: string): 'SI' | 'NO' | null {
 // Palabras de una pregunta o un comentario, no de un nombre ni de un barrio.
 // 16 dic: "Sería solo el ron oscuro" quedó como nombre y "Ya los envié" como
 // barrio; también son comentarios los cambios del carrito y "ya te los mandé".
-const NO_ES_DATO = /\b(cuanto|que|como|donde|cuando|vale|cuesta|demora|tarda|envio|envian|precio|quiero|necesito|tienen|hay|puedo|pago|pagar|link|gracias|domicilio|pedido|favor|ayuda|asesor|solo|seria|entonces|ron|aguardiente|botellas?|unidad(es)?|kit|set|estuche|licorera|carrito|quita|quitar|dejame|mejor|tambien|ya|envie|mande|escribi|arriba|anterior|mismos?|esos|esas|estos|estas|pse|nequi|tarjeta|comprobante|factura)\b/;
+const NO_ES_DATO = /\b(cuanto|que|como|donde|cuando|vale|cuesta|demora|tarda|envio|envian|precio|quiero|necesito|tienen|hay|puedo|pago|pagar|link|gracias|domicilio|pedido|favor|ayuda|asesor|solo|seria|entonces|ron|aguardiente|botellas?|unidad(es)?|kit|set|estuche|licorera|carrito|quita|quitar|dejame|mejor|tambien|ya|envie|mande|escribi|arriba|anterior|mismos?|esos|esas|estos|estas|pse|nequi|tarjeta|comprobante|factura|transferencia|transferir|consignar|consignacion|consigno|efectivo|daviplata|bancolombia|enviar|enviarte|envio|cual|se|sabe|barrio)\b/;
 // Empieza como una vía ("Av Guayabal"): no es un nombre
 const EMPIEZA_VIA = /^(av|avenida|avda|calle|cll?|carrera|cra|kra?|cr|diagonal|diag|dg|transversal|transv|tv|circular)\b/;
 
@@ -128,8 +128,10 @@ export function validarCampo(campo: CampoEnvio, valor: string): string | null {
       const n = sinPresentacion(v);
       return soloLetras(n) && !RELLENO.test(plano(n)) ? n : null;
     }
+    // 13 dic: con solo el barrio por llenar, "Puedo enviar transferencia" quedó
+    // como barrio (el mensaje entero se tomaba como el dato que faltaba)
     case 'barrio':
-    case 'municipio': return /\p{L}{3,}/u.test(v) && v.length <= 60 ? v : null;
+    case 'municipio': return /\p{L}{3,}/u.test(v) && v.length <= 60 && !/[?¿]/.test(v) && !NO_ES_DATO.test(plano(v)) ? v : null;
     case 'cedula': return cedulaDe(v);
     case 'telefono': return telefonoDe(v.replace(/\D/g, '')) || (/^\d{7}$/.test(v.replace(/\D/g, '')) ? v.replace(/\D/g, '') : null);
     case 'correo': {
@@ -203,6 +205,17 @@ export function extraerDatosEnvio(
     if (!seg) continue;
     const p = plano(seg);
     if (IGNORAR.test(p)) continue;
+
+    // 0) El barrio dicho de otra forma, también para corregirlo desde el
+    //    resumen: "Machado barrio", "el barrio es Machado" (13 dic: se le dijo
+    //    a la clienta que quedaba Machado y siguió el barrio equivocado)
+    const barrioDicho = seg.match(/^(?:(?:el|mi)\s+)?barrio\s+(?:es|se llama|queda)\s+(.+)$/i) || seg.match(/^(.+?)\s+(?:es (?:el|mi) )?barrio[.!]*$/i);
+    const dicho = barrioDicho?.[1].trim() || '';
+    // "No sé el barrio", "cuál barrio" no son un barrio
+    if (barrioDicho && !/\d/.test(dicho) && dicho.split(/\s+/).length <= 4 && !/^(no|ni)\b/i.test(plano(dicho)) && !/\b(el|la|mi|su|del|de|en|al|ese|este|cual|se)$/i.test(plano(dicho))) {
+      const v = validarCampo('barrio', barrioDicho[1]);
+      if (v) { d.barrio = v; continue; }
+    }
 
     // 1) Con etiqueta: "Cédula: 1.036.654.321"
     const etiqueta = ETIQUETAS.find(([, re]) => re.test(p));

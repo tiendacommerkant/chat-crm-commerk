@@ -146,6 +146,35 @@ describe('Un dato por mensaje, como llegaron el 16 dic', () => {
   });
 });
 
+// 13 dic (Paula): "Puedo enviar transferencia" quedó como barrio y "Machado
+// barrio" no lo corrigió, aunque Sofi le dijo que sí
+describe('Barrio, como llegó el 13 dic', () => {
+  const base = { nombre: 'Paula Cerquera', cedula: '1075301304', correo: 'paula@hotmail.com', telefono: '3188758688', direccion: 'Carrera 81 #43-44 apto 302 machado copacabana', factura: 'NO' };
+  const conBarrioMalo = { ...base, barrio: 'Puedo enviar transferencia', municipio: 'Copacabana' };
+
+  it.each(['Puedo enviar transferencia', 'Pago por Nequi', '¿Puedo pagar en efectivo?', 'Te consigno a Bancolombia'])('"%s" con solo el barrio por llenar no es el barrio', (t) => {
+    const { datos, nuevos } = leer(t, base);
+    expect(datos.barrio).toBeUndefined();
+    expect(nuevos).not.toContain('barrio');
+  });
+
+  it.each([['Machado barrio', 'Machado'], ['el barrio es Machado', 'Machado'], ['Mi barrio es La Asunción', 'La Asunción'], ['barrio Machado', 'Machado'], ['Machado es el barrio', 'Machado']])('"%s" corrige el barrio', (t, barrio) => {
+    const { datos, nuevos } = leer(t, conBarrioMalo);
+    expect(datos.barrio).toBe(barrio);
+    expect(nuevos).toContain('barrio');
+  });
+
+  it.each(['No sé el barrio', 'Cuál barrio', '¿Qué barrio?'])('"%s" no es un barrio', (t) => {
+    expect(leer(t, base).datos.barrio).toBeUndefined();
+  });
+
+  it('un barrio de verdad sigue entrando solo', () => {
+    expect(leer('Machado', base).datos.barrio).toBe('Machado');
+    expect(leer('El Poblado', base).datos.barrio).toBe('El Poblado');
+    expect(leer('Santa Mónica', base).datos.barrio).toBe('Santa Mónica');
+  });
+});
+
 describe('Ayudas', () => {
   it('sí/no', () => {
     expect(siNo('SI')).toBe('SI');
