@@ -112,6 +112,30 @@ function extraerJSON(raw: string): any | null {
   return null;
 }
 
+/**
+ * Varios cambios del carrito en un solo mensaje ("solo el Ejecutivo, quita lo
+ * demás"), cada uno con el producto real del carrito. De menor a mayor: primero
+ * lo que se quita y al final la cantidad más alta, que es la que se valida.
+ */
+export function ajustesDelCarrito(
+  pedidos: Array<{ producto_id?: string; producto_nombre?: string; variante?: string; cantidad?: unknown }>,
+  cart: CartItem[],
+  productos: any[],
+): Array<{ shopify_id: string; variant_id: string | null; cantidad: number }> {
+  const salida: Array<{ shopify_id: string; variant_id: string | null; cantidad: number }> = [];
+  for (const a of pedidos) {
+    const n = a.cantidad === null || a.cantidad === '' ? NaN : Number(a.cantidad);
+    if (!Number.isFinite(n)) continue;
+    const prod = encontrarProducto(productos, a.producto_id, a.producto_nombre);
+    const suyos = prod ? cart.filter((i) => i.shopify_id === prod.shopify_id) : [];
+    const variante = prod ? resolverVariante(prod, a.variante || a.producto_nombre) : null;
+    const item = suyos.length === 1 ? suyos[0] : suyos.find((i) => i.variant_id && i.variant_id === variante?.id);
+    if (!item || salida.some((s) => s.shopify_id === item.shopify_id && s.variant_id === (item.variant_id || null))) continue;
+    salida.push({ shopify_id: item.shopify_id, variant_id: item.variant_id || null, cantidad: Math.max(0, Math.floor(n)) });
+  }
+  return salida.sort((x, y) => x.cantidad - y.cantidad);
+}
+
 export async function procesarMensajeSofi(
   mensaje: string,
   context: BotContext,
@@ -305,6 +329,11 @@ TU DECISIÓN (elige UNA acción):
    Tú SÍ puedes ajustar el carrito: NUNCA uses "transferir" ni digas que un
    asesor lo ajusta. Si hay dos botellas distintas del mismo kit en el carrito,
    incluye "variante" con la que quiere ajustar.
+   Si el cambio toca VARIOS productos ("solo el Ejecutivo", "quita lo demás",
+   "ese no es mi pedido, solo quiero X"), pon TODOS en "ajustes", uno por
+   producto: cantidad 0 en cada uno de los que se van. Si uno no va en
+   "ajustes" sigue en el carrito y se le COBRA: nunca digas "te quito lo demás"
+   sin incluirlos todos.
 
 6) "empresarial" → quien escribe compra para una EMPRESA (ver VENTAS
    EMPRESARIALES): en cuanto lo notes. Texto: una frase corta y cálida, sin
@@ -333,7 +362,7 @@ COMPRAS POR VOLUMEN → accion "mayorista": si el cliente pide 12 unidades o má
 VARIOS PRODUCTOS A LA VEZ: si el cliente pide 2 o más productos/presentaciones distintas en un mismo mensaje (ej. "una botella y una garrafa"), usa accion "iniciar_compra" e incluye TODOS en "productos" (en el orden que los mencionó). El flujo pedirá las cantidades una por una. Tu texto solo confirma con naturalidad, sin preguntar cantidades.
 
 RESPONDE SOLO JSON:
-{"texto":"...","accion":"continuar|iniciar_compra|finalizar_compra|mayorista|empresarial|transferir|enviar_foto|ajustar_carrito","producto_id":"si iniciar_compra, enviar_foto o ajustar_carrito","producto_nombre":"nombre exacto del catálogo","variante":"botella elegida, solo en productos según botella","cantidad":"solo si ajustar_carrito: total final","productos":[{"producto_id":"...","producto_nombre":"...","variante":"..."}]}`;
+{"texto":"...","accion":"continuar|iniciar_compra|finalizar_compra|mayorista|empresarial|transferir|enviar_foto|ajustar_carrito","producto_id":"si iniciar_compra, enviar_foto o ajustar_carrito","producto_nombre":"nombre exacto del catálogo","variante":"botella elegida, solo en productos según botella","cantidad":"solo si ajustar_carrito: total final","ajustes":[{"producto_id":"...","producto_nombre":"...","variante":"...","cantidad":0}],"productos":[{"producto_id":"...","producto_nombre":"...","variante":"..."}]}`;
 
   try {
     const response = await anthropic.messages.create(
@@ -490,7 +519,20 @@ RESPONDE SOLO JSON:
       };
     }
 
+    if (parsed.accion === 'ajustar_carrito' && Array.isArray(parsed.ajustes) && parsed.ajustes.length > 1) {
+      const ajustes = ajustesDelCarrito(parsed.ajustes, pendingCart, productos);
+      if (ajustes.length) {
+        return {
+          texto: textoFinal,
+          accion: 'ajustar_carrito',
+          metadata: { awaiting: '', sofi_ia: true, pending_cart: pendingCart, ajuste_carrito: ajustes[0], ajustes_carrito: ajustes.slice(1) },
+        };
+      }
+    }
+
     if (parsed.accion === 'ajustar_carrito') {
+      // Un solo cambio también puede llegar dentro de "ajustes"
+      if (Array.isArray(parsed.ajustes) && parsed.ajustes.length === 1) Object.assign(parsed, parsed.ajustes[0]);
       const n = Number(parsed.cantidad);
       const cantidadFinal = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : null;
       const prod = encontrarProducto(productos, parsed.producto_id, parsed.producto_nombre, textoFinal);

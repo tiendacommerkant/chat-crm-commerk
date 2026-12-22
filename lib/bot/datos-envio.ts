@@ -97,8 +97,11 @@ const NO_ES_DATO = /\b(cuanto|que|como|donde|cuando|vale|cuesta|demora|tarda|env
 // Empieza como una vía ("Av Guayabal"): no es un nombre
 const EMPIEZA_VIA = /^(av|avenida|avda|calle|cll?|carrera|cra|kra?|cr|diagonal|diag|dg|transversal|transv|tv|circular)\b/;
 
+// "No me ha llegado" (21 dic) quedó como nombre en el pedido #3055
+const FRASE = /^(no|ni|me|te|nos|ha|han)\b|\b(llegado|llego|llega|recibido|recibi)\b/;
+
 function soloLetras(v: string): boolean {
-  return /^[\p{L}][\p{L}\s'.-]{1,59}$/u.test(v) && v.split(/\s+/).length <= 6 && !NO_ES_DATO.test(plano(v));
+  return /^[\p{L}][\p{L}\s'.-]{1,59}$/u.test(v) && v.split(/\s+/).length <= 6 && !NO_ES_DATO.test(plano(v)) && !FRASE.test(plano(v));
 }
 
 function sinPresentacion(v: string): string {
@@ -197,6 +200,11 @@ export function extraerDatosEnvio(
 
   // Dirección escrita en ESTE mensaje: lo que va después suele ser el barrio
   let vistaDireccion = false;
+  // Mandó otra vez todos sus datos: el nombre de este mensaje reemplaza al
+  // guardado. 21 dic: "Yine Paola David osorno" quedó como barrio en el #3055
+  // porque ya había un "nombre" mal leído.
+  const planoTexto = plano(texto);
+  let nombrePorReemplazar = !!d.nombre && /@/.test(texto) && /\d{6,}/.test(texto) && VIA.test(planoTexto) && NUMERACION.test(planoTexto);
   let complemento = '';
   const sueltos: string[] = [];
 
@@ -215,6 +223,13 @@ export function extraerDatosEnvio(
     if (barrioDicho && !/\d/.test(dicho) && dicho.split(/\s+/).length <= 4 && !/^(no|ni)\b/i.test(plano(dicho)) && !/\b(el|la|mi|su|del|de|en|al|ese|este|cual|se)$/i.test(plano(dicho))) {
       const v = validarCampo('barrio', barrioDicho[1]);
       if (v) { d.barrio = v; continue; }
+    }
+
+    // "Medellín Barrio San Benito" en una sola línea, sin dirección
+    const ciudadYBarrio = seg.match(/^([\p{L}\s]+?)[\s,]+barrio\s+(.+)$/iu);
+    if (ciudadYBarrio && esNombreDeMunicipio(limpiarValor(ciudadYBarrio[1]), cobertura)) {
+      const v = validarCampo('barrio', ciudadYBarrio[2]);
+      if (v) { d.municipio = limpiarValor(ciudadYBarrio[1]); d.barrio = v; continue; }
     }
 
     // 1) Con etiqueta: "Cédula: 1.036.654.321"
@@ -289,7 +304,7 @@ export function extraerDatosEnvio(
     }
     if (soloLetras(letras)) {
       if (!d.municipio && esNombreDeMunicipio(letras, cobertura)) { d.municipio = letras; continue; }
-      if (!d.nombre && !vistaDireccion) { d.nombre = letras; continue; }
+      if ((!d.nombre || nombrePorReemplazar) && !vistaDireccion) { d.nombre = letras; nombrePorReemplazar = false; continue; }
       if (!d.barrio) { d.barrio = letras; continue; }
       if (!d.nombre) { d.nombre = letras; continue; }
     }

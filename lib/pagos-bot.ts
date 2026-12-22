@@ -8,12 +8,13 @@
 // al consultar Wompi (red de seguridad si el webhook falló).
 
 import { supabaseAdmin, actualizarEstadoVenta } from './supabase';
-import { crearPedidoShopifyMultiItem, formatearPrecioCOP } from './shopify';
+import { crearPedidoShopifyMultiItem, formatearPrecioCOP, stockEnVivo } from './shopify';
 import { enviarMensajeWhatsApp } from './whatsapp';
 import { esIdUsuarioWhatsApp } from './whatsapp-id';
 import { enviarConfirmacionPago, PLANTILLA_CONFIRMACION_PAGO } from './whatsapp-templates';
 import { esRecogidaEnTienda, nombreSedeDesdeDireccion } from './sedes';
 import { registrarEvento } from './eventos';
+import { quitarLoPagadoDelCarrito } from './estado';
 import { REGALO, regaloAplica, varianteRegaloDisponible } from './temporada';
 import { SEPARADOR_VARIANTE } from './variantes';
 import { primerNombre } from './nombre';
@@ -62,6 +63,23 @@ async function datosEnvioDeLaVenta(conversacionId: string | null, reference: str
     .order('created_at', { ascending: false })
     .limit(5);
   return ((data as any[]) || []).map((m) => m?.metadata?.datos_envio).find(Boolean) || null;
+}
+
+/**
+ * Lo pagado que hoy no se puede vender (en borrador, archivado o agotado). Un
+ * link viejo se puede pagar días después: el pedido se crea igual, porque el
+ * cliente ya pagó, pero el equipo se entera antes de despachar. [] si Shopify
+ * no responde.
+ */
+async function pagadoFueraDeVenta(ventas: any[]): Promise<string[]> {
+  const stock = await stockEnVivo(ventas.map((v) => String(v.producto_shopify_id || ''))).catch(() => null);
+  if (!stock) return [];
+  return ventas.filter((v) => {
+    const id = String(v.producto_shopify_id || '');
+    // En un kit basta con que alguna botella se pueda vender
+    const unidades = Array.from(stock.entries()).filter(([k]) => k === id || k.startsWith(`${id}:`)).map(([, n]) => n);
+    return unidades.length > 0 && Math.max(...unidades) <= 0;
+  }).map((v) => String(v.producto_nombre));
 }
 
 // Procesamiento en background — no bloquea la respuesta al webhook
@@ -130,6 +148,14 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
     }
     if (!reclamadas?.length) return;
     await registrarEvento('info', 'wompi', `Pago del bot aprobado: ${reference} (${formatearPrecioCOP(totalPedido)})`);
+    // Lo pagado ya no está "pendiente": si no se quita, Sofi se lo vuelve a ofrecer y a cobrar
+    if (conversacionId) {
+      await quitarLoPagadoDelCarrito(conversacionId, ventas as any[])
+        .catch((e) => console.error('[pagos-bot] No se pudo vaciar el carrito pagado:', e?.message));
+    }
+
+    // Antes de crear el pedido, que descuenta el inventario
+    const fueraDeVenta = await pagadoFueraDeVenta(ventas as any[]);
 
     // 2. Crear UN solo pedido Shopify con todos los productos + notificar WhatsApp
     // Gorra de regalo por compras desde $199.000, igual que en la tienda online
@@ -175,6 +201,10 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
 
     const orderNumber = shopifyResult.status === 'fulfilled' ? (shopifyResult.value as any)?.orderNumber : null;
     const shopifyOrderNum = orderNumber ? `#${orderNumber}` : '';
+    if (fueraDeVenta.length) {
+      await registrarEvento('error', 'pedidos',
+        `Pedido ${shopifyOrderNum || reference}: se pagó ${fueraDeVenta.join(', ')}, que está agotado o fuera de venta. Hablar con el cliente antes de despachar.`);
+    }
     if (!orderNumber) {
       const motivo = shopifyResult.status === 'fulfilled' ? (shopifyResult.value as any)?.error : (shopifyResult as any).reason?.message;
       await registrarEvento('error', 'wompi', `Pago confirmado de ${reference} pero NO se creó el pedido en Shopify: ${motivo || 'sin detalle'}`);

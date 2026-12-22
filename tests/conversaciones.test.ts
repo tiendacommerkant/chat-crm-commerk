@@ -345,7 +345,7 @@ describe('Kits con botella a elegir', () => {
 describe('Carrito', () => {
   const carritoDos = [
     { shopify_id: cartaDeOro.shopify_id, titulo: cartaDeOro.titulo, precio: cartaDeOro.precio, cantidad: 1 },
-    { shopify_id: 'otro', titulo: 'Aguardiente Amarillo 750', precio: 55360, cantidad: 2 },
+    { shopify_id: decantador.shopify_id, titulo: decantador.titulo, precio: decantador.precio, cantidad: 2 },
   ];
 
   it('"cancelar" vacía el pedido', async () => {

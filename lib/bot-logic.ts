@@ -234,7 +234,8 @@ async function procesarMensajeBotInterno(mensaje: string, contexto: BotContext):
   if (vigente.respuesta) return vigente.respuesta;
   const r = await procesarMensajeBotPaso(mensaje, vigente.context);
   // Si con esta respuesta el carrito se vació (canceló, o pasó a otro tema), no hay nada que avisar
-  const sigueElCarrito = (r.metadata?.pending_cart || []).length > 0;
+  // (salvo que se vaciara porque lo que tenía ya no se vende: eso sí se le dice)
+  const sigueElCarrito = vigente.sinProductos || (r.metadata?.pending_cart || []).length > 0;
   return vigente.aviso && sigueElCarrito ? { ...r, texto: `${vigente.aviso}\n\n${r.texto}` } : r;
 }
 
@@ -277,6 +278,21 @@ export function carritoConPreciosVigentes(cart: CartItem[], productos: Producto[
   return { cart: nuevo, cambios };
 }
 
+/**
+ * Separa lo que ya no está en el catálogo (en borrador, archivado o borrado).
+ * Las Papas MonteRojo salieron de la venta el 14 nov y siguieron en carritos
+ * guardados: se cobraron el 21 dic en el #3055. Con el catálogo vacío (falló la
+ * consulta) no se quita nada.
+ */
+export function carritoSinRetirados(cart: CartItem[], productos: Producto[]): { cart: CartItem[]; retirados: CartItem[] } {
+  if (!productos.length) return { cart, retirados: [] };
+  const activos = new Set(productos.map((p) => String(p.shopify_id)));
+  return {
+    cart: cart.filter((i) => activos.has(String(i.shopify_id))),
+    retirados: cart.filter((i) => !activos.has(String(i.shopify_id))),
+  };
+}
+
 /** "Precios actualizados en tu carrito": qué cambió y el total nuevo. */
 export function avisoCambioDePrecios(cambios: CambioDePrecio[], cart: CartItem[]): string {
   const subieron = cambios.every((c) => c.ahora > c.antes);
@@ -291,7 +307,7 @@ export function avisoCambioDePrecios(cambios: CambioDePrecio[], cart: CartItem[]
   );
 }
 
-async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promise<{ context: BotContext; aviso: string; respuesta?: BotResponse }> {
+async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promise<{ context: BotContext; aviso: string; respuesta?: BotResponse; sinProductos?: boolean }> {
   const ultimoBot = context.estado ? null : [...context.mensajes_previos].reverse().find((m) => m.tipo === 'bot');
   const datos: Record<string, any> | null | undefined = context.estado ? context.estado.datos : ultimoBot?.metadata;
   const cart: CartItem[] = datos?.pending_cart || [];
@@ -302,8 +318,10 @@ async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promi
   const horas = desde ? (Date.now() - new Date(desde).getTime()) / 3_600_000 : Infinity;
   if (datos.awaiting === 'link_enviado' && horas <= 6) return { context, aviso: '' };
 
-  const { cart: nuevo, cambios } = carritoConPreciosVigentes(cart, await obtenerProductosCache());
-  if (cambios.length === 0) return { context, aviso: '' };
+  const catalogo = await obtenerProductosCache();
+  const { cart: vendibles, retirados } = carritoSinRetirados(cart, catalogo);
+  const { cart: nuevo, cambios } = carritoConPreciosVigentes(vendibles, catalogo);
+  if (cambios.length === 0 && retirados.length === 0) return { context, aviso: '' };
 
   const { subtotal } = calcularTotalesCarrito(nuevo);
   const recoge = esRecogidaEnTienda(datos.pending_direccion);
@@ -311,13 +329,20 @@ async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promi
   const nuevosDatos: Record<string, any> = {
     ...datos,
     pending_cart: nuevo,
+    ...(nuevo.length ? {} : { awaiting: '' }),
     // El resumen ya mostrado guardó sus totales: se recalculan con los precios nuevos
     ...(datos.pending_total ? { pending_subtotal: subtotal, pending_costo_envio: costoEnvio, pending_total: subtotal + costoEnvio } : {}),
   };
   const contexto: BotContext = context.estado
     ? { ...context, estado: { ...context.estado, datos: nuevosDatos } }
     : { ...context, mensajes_previos: context.mensajes_previos.map((m) => (m === ultimoBot ? { ...m, metadata: nuevosDatos } : m)) };
-  const aviso = avisoCambioDePrecios(cambios, nuevo);
+  const varios = retirados.length > 1;
+  const avisoRetirados = retirados.length
+    ? `😔 ${conY(retirados.map((i) => `*${i.titulo}*`))} ya no ${varios ? 'están disponibles' : 'está disponible'}, así que ${varios ? 'los' : 'lo'} quité de tu carrito.`
+    : '';
+  const aviso = [avisoRetirados, cambios.length ? avisoCambioDePrecios(cambios, nuevo) : ''].filter(Boolean).join('\n\n');
+  // No quedó nada: si el carrito es de otro día no hace falta contárselo
+  if (!nuevo.length) return { context: contexto, aviso: horas <= 6 ? aviso : '', sinProductos: true };
 
   // Iba a confirmar el resumen con los precios viejos: no se genera el link
   // con otro total sin que lo vea. Se muestra el resumen nuevo y se pregunta otra vez.
@@ -326,7 +351,7 @@ async function carritoAlPrecioDeHoy(mensaje: string, context: BotContext): Promi
       context: contexto,
       aviso,
       respuesta: {
-        texto: `${aviso}\n\n${textoCarritoResumen(nuevo, contexto)}\n\n¿Confirmamos el pedido con estos precios?\n*SI* para pagar | *NO* para cancelar`,
+        texto: `${aviso}\n\n${textoCarritoResumen(nuevo, contexto)}\n\n¿Confirmamos el pedido ${cambios.length ? 'con estos precios' : 'así'}?\n*SI* para pagar | *NO* para cancelar`,
         metadata: { ...nuevosDatos, awaiting: 'confirmacion' },
       },
     };
@@ -2117,8 +2142,22 @@ async function aplicarAjusteCarrito(
   context: BotContext
 ): Promise<BotResponse | null> {
   if ((r as any).accion !== 'ajustar_carrito') return null;
-  const ajuste = r.metadata?.ajuste_carrito as { shopify_id: string; variant_id?: string | null; cantidad: number } | undefined;
+  type Ajuste = { shopify_id: string; variant_id?: string | null; cantidad: number };
+  const ajuste = r.metadata?.ajuste_carrito as Ajuste | undefined;
   if (!ajuste) return null;
+
+  // "Solo el Ejecutivo, quita lo demás" cambia varios productos: los demás se
+  // aplican primero. 18 dic: Sofi dijo "te quito lo demás", se quitó uno solo y
+  // las papas que la clienta no quería quedaron en el pedido #3055.
+  const [siguiente, ...resto] = (r.metadata?.ajustes_carrito || []) as Ajuste[];
+  if (siguiente) {
+    const parcial = cart
+      .map((i) => (mismoItem(i, ajuste.shopify_id, ajuste.variant_id) ? { ...i, cantidad: ajuste.cantidad } : i))
+      .filter((i) => i.cantidad > 0);
+    if (parcial.length) {
+      return aplicarAjusteCarrito({ ...r, metadata: { ...r.metadata, ajuste_carrito: siguiente, ajustes_carrito: resto } }, parcial, context);
+    }
+  }
 
   if (ajuste.cantidad >= UNIDADES_MAYORISTA) {
     return await respuestaPorVolumen(context, `Quiero ${ajuste.cantidad} unidades`, cart);
@@ -2201,7 +2240,9 @@ async function faltaStock(context: BotContext, cart: CartItem[]): Promise<BotRes
   const bajados: string[] = [];
   const nuevo: CartItem[] = [];
   for (const item of cart) {
-    const quedan = stock.get(item.variant_id ? `${item.shopify_id}:${item.variant_id}` : item.shopify_id);
+    const delProducto = stock.get(item.shopify_id);
+    // Un producto borrado o sin esa botella no trae la llave de la variante
+    const quedan = item.variant_id ? stock.get(`${item.shopify_id}:${item.variant_id}`) ?? (delProducto === 0 ? 0 : undefined) : delProducto;
     if (quedan === undefined || quedan >= item.cantidad) { nuevo.push(item); continue; }
     if (quedan <= 0) { agotados.push(`*${item.titulo}*`); continue; }
     bajados.push(`De *${item.titulo}* solo nos ${quedan === 1 ? 'queda *1*' : `quedan *${quedan}*`}, así que te dejé ${quedan}.`);

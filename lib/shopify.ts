@@ -148,6 +148,9 @@ export async function verificarInventarioShopify(
  * (la caché de Sofi depende de los avisos y puede ir atrás). Llave "producto"
  * = su primera variante; "producto:variante" = esa variante; 9999 = sin
  * límite. null si Shopify no responde: en ese caso no se frena la venta.
+ * Un producto en borrador, archivado o borrado cuenta como 0 aunque tenga
+ * inventario: 21 dic 2026, las Papas MonteRojo (en borrador desde noviembre,
+ * con 49 unidades) se vendieron en el #3055.
  */
 export async function stockEnVivo(productIds: string[]): Promise<Map<string, number> | null> {
   const tienda = process.env.SHOPIFY_STORE;
@@ -156,15 +159,17 @@ export async function stockEnVivo(productIds: string[]): Promise<Map<string, num
   if (!tienda || !token || !ids.length) return null;
   try {
     const r = await fetch(
-      `https://${tienda}.myshopify.com/admin/api/${SHOPIFY_API_VERSION}/products.json?ids=${ids.join(',')}&fields=id,variants&limit=250`,
+      `https://${tienda}.myshopify.com/admin/api/${SHOPIFY_API_VERSION}/products.json?ids=${ids.join(',')}&fields=id,status,variants&limit=250`,
       { headers: { 'X-Shopify-Access-Token': token }, cache: 'no-store', signal: AbortSignal.timeout(6000) }
     );
     if (!r.ok) return null;
     const { products } = await r.json();
-    const stock = new Map<string, number>();
-    for (const p of products || []) {
+    if (!Array.isArray(products)) return null;
+    const stock = new Map<string, number>(ids.map((id) => [id, 0]));
+    for (const p of products) {
+      const seVende = !p.status || p.status === 'active';
       (p.variants || []).forEach((v: ShopifyProduct['variants'][number], i: number) => {
-        const n = inventarioVariante(v);
+        const n = seVende ? inventarioVariante(v) : 0;
         if (i === 0) stock.set(String(p.id), n);
         stock.set(`${p.id}:${v.id}`, n);
       });
