@@ -45,7 +45,9 @@ const kit = { shopify_id: ejecutivo.shopify_id, variant_id: oscuro.id, titulo: `
 const botella = (cantidad: number) => ({ shopify_id: ron.shopify_id, variant_id: null, titulo: ron.titulo, precio: ron.precio, cantidad });
 const pagado = (i: any) => ({ producto_shopify_id: i.shopify_id, producto_nombre: i.titulo, cantidad: i.cantidad });
 
-beforeEach(() => { sim.datos = {}; sim.registro.length = 0; sim.sofi.mockReset(); sim.sofi.mockImplementation(async (_t: string, _c: any, cart: any[] = []) => ({ texto: '¡Hola!', metadata: { awaiting: '', pending_cart: cart } })); });
+beforeEach(() => {
+  sim.datos = {}; sim.registro.length = 0; sim.sofi.mockReset(); sim.sofi.mockImplementation(async (_t: string, _c: any, cart: any[] = []) => ({ texto: '¡Hola!', metadata: { awaiting: '', pending_cart: cart } }));
+});
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('El carrito se vacía al pagar', () => {
