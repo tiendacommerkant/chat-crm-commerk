@@ -97,6 +97,27 @@ export async function obtenerProductoShopify(productoId: string): Promise<Shopif
 }
 
 /**
+ * El producto como está YA en Shopify (sin la caché de 5 minutos de
+ * obtenerProductoShopify), con inventory_management en cada variante. null si
+ * no existe o Shopify no responde.
+ */
+export async function obtenerProductoAlDia(productoId: string): Promise<ShopifyProduct | null> {
+  try {
+    const response = await fetch(`${SHOPIFY_API_URL}/products/${productoId}.json`, {
+      headers: { 'X-Shopify-Access-Token': SHOPIFY_ACCESS_TOKEN },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data.product || null;
+  } catch (error) {
+    console.error('Error leyendo producto al día:', error);
+    return null;
+  }
+}
+
+/**
  * Verificar inventario disponible de un producto
  */
 export async function verificarInventarioShopify(

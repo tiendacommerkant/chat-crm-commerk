@@ -14,8 +14,8 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { clavesWebhookShopify, firmaShopifyValida } from '@/lib/firma-shopify';
-import { preciosColombia, conPreciosDeMercado } from '@/lib/precios-mercado';
-import { extraerTelefonoPedido, mapearProductoParaBot } from '@/lib/shopify';
+import { extraerTelefonoPedido } from '@/lib/shopify';
+import { actualizarProductoDesdeAviso } from '@/lib/catalogo';
 import { formatearNumeroWhatsApp } from '@/lib/whatsapp';
 import {
   notificarPedidoConfirmado,
@@ -234,12 +234,9 @@ async function handleCheckout(checkout: ShopifyCheckout) {
 }
 
 // ─── Handler products/update ─────────────────────────────────────────────────
+// El aviso no trae inventory_management: el producto se lee en la API (lib/catalogo.ts)
 async function handleProductUpdate(payload: any) {
-  if (!payload.id) return;
-  // El aviso trae el precio base; en Black Friday el de Colombia es el del catálogo
-  const precios = await preciosColombia([String(payload.id)]).catch(() => null);
-  const mapeado = mapearProductoParaBot(conPreciosDeMercado(payload, precios));
-  await supabaseAdmin.from('productos').upsert(mapeado, { onConflict: 'shopify_id' });
+  await actualizarProductoDesdeAviso(payload);
 }
 
 // ─── Handler products/delete ─────────────────────────────────────────────────
