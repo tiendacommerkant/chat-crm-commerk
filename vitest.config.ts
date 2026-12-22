@@ -16,6 +16,7 @@ export default defineConfig({
       // tienda de verdad y el resultado dependería del stock del día (22 dic)
       SHOPIFY_STORE: '',
       SHOPIFY_ACCESS_TOKEN: '',
+      WOMPI_PRIVATE_KEY: '',
       SHIPPING_COVERAGE: 'Medellín,Envigado,Itagüí,Sabaneta,Bello,La Estrella,Caldas,Copacabana',
       SHIPPING_COST: '8000',
       FREE_SHIPPING_THRESHOLD: '149000',

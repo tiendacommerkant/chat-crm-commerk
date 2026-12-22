@@ -25,6 +25,7 @@ import {
 import type { ShopifyOrder, ShopifyCheckout } from '@/types';
 import { guardarCheckout } from '@/lib/carritos';
 import { registrarEvento } from '@/lib/eventos';
+import { cerrarLinksPorCompraWeb } from '@/lib/links-pago';
 import { esPedidoSinCobro, textoPedidoSinCobro } from '@/lib/pedido-sin-cobro';
 
 // Hora del último aviso recibido por tema: los checkouts registrados en
@@ -121,6 +122,15 @@ async function handleOrderPaid(order: ShopifyOrder) {
       .update({ estado: 'convertido', updated_at: ts })
       .eq('telefono', telefonoFormateado)
       .in('estado', ['en_progreso', 'abandonado', 'notificado']);
+  }
+
+  // Compró en la página lo que tenía con link de pago en el chat: se desactiva
+  if (clienteId && !esPedidoBot) {
+    await cerrarLinksPorCompraWeb(clienteId, {
+      numero: String(order.order_number),
+      productos: (order.line_items || []).map((i: any) => String(i.product_id || '')).filter(Boolean),
+      creado: order.created_at,
+    }).catch((e) => registrarEvento('error', 'wompi', `Pedido #${order.order_number}: no se pudieron revisar los links del chat (${e?.message})`));
   }
 
   // El límite de Black Week y la gorra repetida de los pedidos de la tienda los

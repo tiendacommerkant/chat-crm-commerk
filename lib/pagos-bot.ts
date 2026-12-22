@@ -15,6 +15,7 @@ import { enviarConfirmacionPago, PLANTILLA_CONFIRMACION_PAGO } from './whatsapp-
 import { esRecogidaEnTienda, nombreSedeDesdeDireccion } from './sedes';
 import { registrarEvento } from './eventos';
 import { quitarLoPagadoDelCarrito } from './estado';
+import { cerrarLinks, linksDeEstePago } from './links-pago';
 import { REGALO, regaloAplica, varianteRegaloDisponible } from './temporada';
 import { SEPARADOR_VARIANTE } from './variantes';
 import { primerNombre } from './nombre';
@@ -31,7 +32,7 @@ export type TransaccionWompi = WompiWebhookEvent['data']['transaction'];
 const COSTO_ENVIO        = parseInt(process.env.SHIPPING_COST || '8000');
 const ENVIO_GRATIS_DESDE = parseInt(process.env.FREE_SHIPPING_THRESHOLD || '149000');
 
-const CAMPOS_VENTA = 'id, estado, referencia_pago, producto_shopify_id, producto_nombre, producto_precio, cantidad, total, direccion_envio, conversacion_id, cliente:clientes(id, nombre, telefono, email)';
+const CAMPOS_VENTA = 'id, estado, referencia_pago, link_pago, producto_shopify_id, producto_nombre, producto_precio, cantidad, total, direccion_envio, conversacion_id, cliente:clientes(id, nombre, telefono, email)';
 
 /**
  * Ventas del bot que paga esta transacción (un carrito tiene una fila por producto).
@@ -148,8 +149,17 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
     }
     if (!reclamadas?.length) return;
     await registrarEvento('info', 'wompi', `Pago del bot aprobado: ${reference} (${formatearPrecioCOP(totalPedido)})`);
-    // Lo pagado ya no está "pendiente": si no se quita, Sofi se lo vuelve a ofrecer y a cobrar
-    if (conversacionId) {
+    // Se apagan el link pagado y los que tenía abiertos: nadie paga dos veces
+    const links = await linksDeEstePago(cliente?.id || null, { referencia: reference, inicio: (transaction as any).created_at || null, lineas: ventas as any[] })
+      .catch(async (e) => {
+        await registrarEvento('error', 'wompi', `Pago de ${reference}: no se pudo revisar si el cliente tenía otros links abiertos (${e?.message})`);
+        return { cerrar: [], quedan: [] };
+      });
+    // Va a la par del pedido, sin demorarlo
+    const cierreDeLinks = cerrarLinks(links.cerrar, `pago de ${reference}`, (ventas[0] as any).link_pago);
+    // Lo pagado ya no está "pendiente": si no se quita, Sofi se lo vuelve a
+    // ofrecer y a cobrar. (Con otro link en curso, el carrito es de esa compra.)
+    if (conversacionId && !links.quedan.length) {
       await quitarLoPagadoDelCarrito(conversacionId, ventas as any[])
         .catch((e) => console.error('[pagos-bot] No se pudo vaciar el carrito pagado:', e?.message));
     }
@@ -313,6 +323,7 @@ export async function procesarTransaccionBot(transaction: TransaccionWompi) {
         `Pedido ${shopifyOrderNum || reference} para recoger en ${nombreSede}: ${nombreCliente || 'Cliente'} · ${formatearPrecioCOP(totalPedido)}. Coordinar la entrega con la sede.`,
         { referencia: reference, sede: nombreSede });
     }
+    await cierreDeLinks;
 
   } else if (transaction.status === 'DECLINED' || transaction.status === 'VOIDED') {
     await Promise.allSettled(ventas.map((v) => actualizarEstadoVenta(v.id, 'cancelado')));

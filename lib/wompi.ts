@@ -80,6 +80,31 @@ export async function generarLinkPagoWompi(params: {
 }
 
 /**
+ * Apaga un link de pago: quien lo abra ya no puede pagar. Un reintento si
+ * Wompi falla; false si no se pudo (o si el link no es de Wompi).
+ */
+export async function desactivarLinkWompi(link: string): Promise<boolean> {
+  const llave = process.env.WOMPI_PRIVATE_KEY;
+  const id = link.match(/\/l\/([\w-]+)/)?.[1];
+  if (!llave || !id) return false;
+  for (let intento = 0; intento < 2; intento++) {
+    try {
+      const r = await fetch(`${WOMPI_API_URL}/payment_links/${id}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${llave}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: false }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (r.ok) return true;
+      console.error('[Wompi] No se pudo desactivar el link', id, r.status);
+    } catch (e: any) {
+      console.error('[Wompi] No se pudo desactivar el link', id, e?.message);
+    }
+  }
+  return false;
+}
+
+/**
  * Verificar firma de webhook de Wompi
  */
 export function verificarFirmaWompi(

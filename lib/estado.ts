@@ -55,7 +55,7 @@ export interface LineaPagada { producto_shopify_id: string | null; producto_nomb
  */
 export function estadoSinLoPagado(datos: Record<string, any> | null | undefined, pagado: LineaPagada[]): Record<string, any> | null {
   const cart: ItemCarrito[] = datos?.pending_cart || [];
-  if (!datos || !cart.length || !pagado.length) return null;
+  if (!datos || !pagado.length) return null;
   const porDescontar = pagado.map((l) => ({ ...l, cantidad: Number(l.cantidad) || 0 }));
   let cambio = false;
   const queda: ItemCarrito[] = [];
@@ -71,7 +71,9 @@ export function estadoSinLoPagado(datos: Record<string, any> | null | undefined,
     if (cantidad !== item.cantidad) cambio = true;
     if (cantidad > 0) queda.push({ ...item, cantidad });
   }
-  if (!cambio) return null;
+  // Con el pago se desactivan los links anteriores (lib/links-pago.ts): si queda
+  // algo en el carrito va con un link nuevo, no con "el que ya tienes arriba"
+  if (!cambio && datos.awaiting !== 'link_enviado') return null;
   // Los totales del resumen eran del carrito anterior
   const { pending_total, pending_subtotal, pending_costo_envio, ...resto } = datos;
   const cerrando = ['link_enviado', 'confirmacion', 'datos_envio', 'carrito'].includes(datos.awaiting);
